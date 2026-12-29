@@ -21,3 +21,10 @@ def test_tilt_eventually_fails_from_cart_drift():
     assert episode.terminated
     assert 100 < episode.steps < 400
     assert max(abs(t.observation[0]) for t in history) > 0.95
+
+
+def test_balance_stays_near_center_for_the_full_horizon():
+    history = []
+    result = evaluate(pendulum.make_env, pendulum.Balance, Start(0), history.append)
+    assert result.score == 1000 and result.truncated and not result.terminated
+    assert max(abs(t.observation[0]) for t in history) < 0.05

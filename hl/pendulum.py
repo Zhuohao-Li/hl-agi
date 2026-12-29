@@ -23,3 +23,13 @@ class Tilt:
 
     def __call__(self, obs: np.ndarray, step: int) -> np.ndarray:
         return force(4 * obs[1])
+
+
+class Balance:
+    """Tip the pole back toward the center before the cart runs out of rail."""
+
+    def __call__(self, obs: np.ndarray, step: int) -> np.ndarray:
+        x, angle, velocity, spin = obs
+        # A brief push outward tilts the pole inward. Angle feedback then
+        # reverses the cart and catches it. Velocity anticipates the drift.
+        return force(4 * angle + 0.6 * spin + 0.5 * (x + velocity))
