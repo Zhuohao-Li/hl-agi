@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>我的声音词典 · Voice dictionary</title>
+<style>
+  :root { font: 15px/1.55 system-ui, sans-serif; color: #1b302f; background: #f4f6f4;
+    --muted: #526564; --teal: #00766a; --rust: #a5431a; --line: #dce5e2; }
+  * { box-sizing: border-box; }
+  body, h1, h2, p, ol { margin: 0; }
+  main { max-width: 900px; padding: 22px; margin: auto; }
+  header, .row, li button { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  header { justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+  header b { letter-spacing: .1em; color: var(--teal); }
+  h1 { font-size: clamp(24px, 4vw, 34px); letter-spacing: -.04em; margin-top: 18px; }
+  h2 { font-size: 17px; margin-bottom: 10px; }
+  p, small, header, footer, #timer { font-size: 13px; color: var(--muted); }
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  section { background: white; border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  .pair, .library, footer { margin-top: 14px; }
+  button, input { border: 1px solid #c9d7d3; font: inherit; color: inherit; background: white;
+    border-radius: 8px; padding: 9px 12px; max-width: 100%; }
+  button { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+  button:enabled:hover { border-color: var(--teal); background: #edf8f5; color: #1b302f; }
+  button:disabled { opacity: .45; cursor: default; }
+  :focus-visible { outline: 3px solid #338de2; outline-offset: 3px; }
+  .primary { color: white; background: var(--teal); border-color: var(--teal); }
+  #record[data-active=true] { background: var(--rust); border-color: var(--rust); color: white; }
+  #record { flex: 1; }
+  canvas { display: block; width: 100%; height: 82px; border-radius: 8px; background: #f4f8f6; }
+  .transport { justify-content: space-between; margin: 12px 0 20px; }
+  #timer, #stats, li small { font-variant-numeric: tabular-nums; }
+  #notice { margin-top: 14px; color: var(--teal); font-weight: 600; overflow-wrap: anywhere; }
+  #notice.error { color: var(--rust); }
+  ol { padding: 0; list-style: none; }
+  li button { width: 100%; justify-content: space-between; margin: 7px 0; text-align: left; }
+  li:first-child button { color: var(--teal); border-color: var(--teal); }
+  label { display: block; font-size: 14px; margin: 12px 0 4px; }
+  form input, #teach { width: 100%; }
+  #teach { margin-top: 14px; }
+  #labels { gap: 6px; max-height: 145px; overflow: auto; }
+  #labels button { font-size: 13px; padding: 5px 10px; border-radius: 20px; }
+  #labels:empty::before { content: "还没有词条 · No words yet"; color: var(--muted); }
+  @media (max-width: 680px) {
+    main { padding: 14px; }
+    .pair { grid-template-columns: 1fr; }
+    section { padding: 15px; }
+  }
+</style>
+<main>
+  <header><b>HL-AGI / ASR</b><span id="stats"></span></header>
+  <h1>我的声音词典 · Voice dictionary</h1>
+  <p>每次说一个词或短语，最长 6 秒。只匹配教过的词条。<br>
+    One word or phrase per clip, up to 6 seconds. Only taught phrases can match.</p>
+  <p id="notice" role="status">正在打开本机词典 · Connecting…</p>
+  <div class="pair">
+    <section>
+      <h2>1　录音 · Record</h2>
+      <canvas id="wave" width="760" height="164" aria-label="录音波形 · Waveform"></canvas>
+      <div class="row transport">
+        <span id="timer">0.0 / 6.0 s</span>
+        <button id="listen" disabled>试听 · Play</button>
+      </div>
+      <div class="row">
+        <button id="record" class="primary" disabled>录音 · Record</button>
+        <button id="choose" disabled>选文件 · File</button>
+        <input type="file" id="file" accept="audio/*" hidden>
+      </div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:20px 0">
+      <h2>2　识别结果 · Matches</h2>
+      <p>距离越小越像。点击候选词可填入文本框。<br>Lower distance is closer. Tap a match to use it.</p>
+      <ol id="results"></ol>
+    </section>
+    <section>
+      <h2>3　教新词或纠错 · Teach or correct</h2>
+      <p>写下刚才说的话并保存。换个说法再录一次，检查识别结果。<br>
+        Enter what you said and save. Record another take to test it.</p>
+      <form id="editor">
+        <label for="label">正确文本 · Phrase</label>
+        <input id="label" required maxlength="80" placeholder="例如，开灯 · Lights on" autocomplete="off">
+        <label for="tag">方言（可选）· Dialect (optional)</label>
+        <input id="tag" maxlength="24" placeholder="例如，粤语 · Cantonese" autocomplete="off">
+        <button id="teach" class="primary" disabled>保存这次发音 · Save example</button>
+      </form>
+    </section>
+  </div>
+  <section class="library">
+    <h2>已教词条 · Vocabulary</h2>
+    <div class="row" id="labels"></div>
+  </section>
+  <footer>录音仅发到本机服务。麦克风在停止录音时关闭。<br>
+    Audio stays on this computer. The microphone is released when recording stops.</footer>
+</main>
+<script>
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const rate = 8000, limit = 6;
+  let phase = "busy", clip = null, recorder, playback, words = 0;
+
+  function tell(text, error = false) {
+    $("notice").textContent = text;
+    $("notice").classList.toggle("error", error);
+  }
+
+  function controls(next = phase) {
+    phase = next;
+    const ready = phase === "ready", active = phase === "recording";
+    $("record").textContent = active ? "停止 · Stop" : "录音 · Record";
+    $("record").dataset.active = active;
+    $("record").disabled = !ready && !active;
+    $("choose").disabled = !ready;
+    $("listen").disabled = !ready || !clip;
+    $("teach").disabled = !ready || !clip || !$("label").value.trim();
+    $("label").disabled = $("tag").disabled = !ready;
+  }
+
+  function draw(samples) {
+    const canvas = $("wave"), ctx = canvas.getContext("2d");
+    const {width, height} = canvas;
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = "#00766a";
+    for (let x = 0; x < width; x += 5) {
+      let peak = 0;
+      if (samples) {
+        const left = Math.floor(samples.length * x / width);
+        const right = Math.ceil(samples.length * (x + 5) / width);
+        for (let i = left; i < right; ++i) peak = Math.max(peak, Math.abs(samples[i]));
+      }
+      const h = Math.max(2, Math.sqrt(peak) * (height - 8));
+      ctx.fillRect(x, (height - h) / 2, 3, h);
+    }
+  }
+
+  async function decode(blob, recorded) {
+    if (!blob.size || blob.size > 16 * 1024 * 1024) throw Error("请选择 16 MB 以内的音频 · Invalid size");
+    // Web Audio resamples every channel to the decoding context's rate.
+    const ctx = new OfflineAudioContext(1, 1, rate);
+    const audio = await ctx.decodeAudioData(await blob.arrayBuffer());
+    if (!recorded && audio.length > rate * limit) throw Error("音频超过 6 秒 · Clip exceeds 6 s");
+    // Codec padding can push a timed microphone take a few samples over the cap.
+    const mono = new Float32Array(Math.min(audio.length, rate * limit));
+    for (let c = 0; c < audio.numberOfChannels; c++) {
+      const channel = audio.getChannelData(c);
+      for (let i = 0; i < mono.length; i++) mono[i] += channel[i] / audio.numberOfChannels;
+    }
+    return mono;
+  }
+
+  function pcm16(samples) {
+    const bytes = new DataView(new ArrayBuffer(2 * samples.length));
+    for (let i = 0; i < samples.length; i++) {
+      const value = Math.round(samples[i] * 32768);
+      bytes.setInt16(i * 2, Math.max(-32768, Math.min(32767, value)), true);
+    }
+    let binary = "";
+    for (const byte of new Uint8Array(bytes.buffer)) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  }
+
+  function item(text) {
+    const button = document.createElement("button");
+    button.textContent = text;
+    button.onclick = () => {
+      if (phase !== "ready") return;
+      $("label").value = text;
+      $("label").focus();
+      controls();
+    };
+    return button;
+  }
+
+  async function request(path, payload) {
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
+      throw Error("请从本机服务打开此页 · Open this page on localhost");
+    }
+    const params = payload ? {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload)} : {};
+    const response = await fetch(path, {...params, redirect: "error", cache: "no-store"});
+    const data = await response.json();
+    if (!response.ok || data.error) throw Error(data.error || "本机服务错误 · Local server error");
+    words = data.words;
+    $("stats").textContent = words + " 词 / words　" + data.templates + " 样本 / clips　" + data.bytes + " B";
+    $("labels").replaceChildren(...data.labels.map(item));
+    $("results").replaceChildren();
+    for (const match of (data.results || []).slice(0, 3)) {
+      const row = document.createElement("li"), button = item(match.text);
+      const score = document.createElement("small");
+      score.textContent = match.distance.toFixed(2);
+      button.append(score);
+      row.append(button);
+      $("results").append(row);
+    }
+    return data;
+  }
+
+  function stopPlayback() {
+    if (playback) playback.close();
+    playback = null;
+  }
+
+  $("listen").onclick = async () => {
+    stopPlayback();
+    try {
+      const ctx = playback = new AudioContext();
+      const source = ctx.createBufferSource();
+      source.buffer = ctx.createBuffer(1, clip.length, rate);
+      source.buffer.copyToChannel(clip, 0);
+      source.connect(ctx.destination);
+      source.onended = () => { if (playback === ctx) stopPlayback(); };
+      source.start();
+    } catch (error) { stopPlayback(); tell(error.message, true); }
+  };
+
+  function stopRecording() {
+    if (recorder?.state === "recording") recorder.stop();
+    recorder?.stream.getTracks().forEach(track => track.stop());
+  }
+
+  async function microphone() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      throw Error("无法使用麦克风，请选择文件 · Choose an audio file instead");
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false}
+    });
+    let timer;
+    try {
+      if (document.hidden) throw Error("页面已隐藏 · Recording cancelled");
+      const mic = recorder = new MediaRecorder(stream);
+      const parts = [], start = performance.now();
+      const audio = new Promise((resolve, reject) => {
+        mic.ondataavailable = event => parts.push(event.data);
+        mic.onstop = () => resolve(new Blob(parts, {type: mic.mimeType}));
+        mic.onerror = event => reject(event.error || Error("录音失败 · Recording failed"));
+      });
+      mic.start();
+      controls("recording");
+      tell("正在录音，说完后点击停止 · Recording… Press Stop when done.");
+      timer = setInterval(() => {
+        const seconds = Math.min(limit, (performance.now() - start) / 1000);
+        $("timer").textContent = seconds.toFixed(1) + " / 6.0 s";
+        if (seconds >= limit) stopRecording();
+      }, 100);
+      return await audio;
+    } finally {
+      clearInterval(timer);
+      stream.getTracks().forEach(track => track.stop());
+      recorder = null;
+    }
+  }
+
+  async function take(file) {
+    stopPlayback();
+    controls("busy");
+    clip = null;
+    draw(null);
+    $("timer").textContent = "0.0 / 6.0 s";
+    $("results").replaceChildren();
+    try {
+      if (!file) tell("请允许麦克风访问 · Allow microphone access");
+      const audio = file || await microphone();
+      controls("busy");
+      tell("正在处理 · Processing…");
+      clip = await decode(audio, !file);
+      draw(clip);
+      $("timer").textContent = (clip.length / rate).toFixed(2) + " / 6.0 s";
+      if (words) {
+        const data = await request("/recognize", {pcm: pcm16(clip), tag: $("tag").value.trim()});
+        if (data.results?.length) {
+          tell("最接近 · Best match　" + data.results[0].text);
+          return;
+        }
+      }
+      tell("请填入正确文本并保存 · Enter the phrase and save this example");
+    } catch (error) {
+      tell(error.name === "NotAllowedError" ? "未获麦克风权限，可选择文件 · Microphone denied. Try a file."
+        : "无法处理 · " + error.message, true);
+    } finally { controls("ready"); }
+  }
+
+  $("record").onclick = () => phase === "recording" ? stopRecording() : take();
+  $("choose").onclick = () => $("file").click();
+  $("file").onchange = event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (file) take(file);
+  };
+  $("label").oninput = () => controls();
+  $("editor").onsubmit = async event => {
+    event.preventDefault();
+    if ($("teach").disabled) return;
+    const label = $("label").value.trim();
+    controls("busy");
+    try {
+      await request("/teach", {pcm: pcm16(clip), label, tag: $("tag").value.trim()});
+      clip = null;
+      $("label").value = "";
+      tell("已保存 · Saved “" + label + "”　再录一次 · Record again");
+    } catch (error) { tell(error.message, true); }
+    finally { controls("ready"); }
+  };
+
+  window.addEventListener("pagehide", () => { stopRecording(); stopPlayback(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopRecording(); });
+  draw(null);
+  controls("busy");
+  request("/status").then(() => {
+    controls("ready");
+    tell(words ? "录音或选文件，自动匹配 · Record or choose a file to match"
+      : "录下第一个词 · Record your first phrase");
+  }).catch(error => tell("本机服务不可用，请检查服务并刷新 · " + error.message, true));
+</script>
+</html>
