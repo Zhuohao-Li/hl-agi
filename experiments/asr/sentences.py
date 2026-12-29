@@ -31,9 +31,10 @@ SOURCES = {
 }
 CORPUS_SHA256 = "f4ab55dbea9590d9fa70bce94dd2d92191d321aba74a833807c1c7c0b4672887"
 type Record = tuple[Path, str, str, str]
+type Manifest = list[tuple[str, int]]
 
 
-def _manifest() -> list[tuple[str, int]]:
+def _manifest() -> Manifest:
     return [(lang, i * total // 20) for lang, (*_, total) in SOURCES.items() for i in range(20)]
 
 
@@ -44,29 +45,33 @@ def _pcm_digest(path: Path) -> str:
         return sha256(wav.readframes(wav.getnframes())).hexdigest()
 
 
-def _verify(directory: Path) -> list[Record]:
+def _verify(directory: Path, manifest: Manifest, digest: str) -> list[Record]:
     rows = []
     fingerprint = []
-    for lang, index in _manifest():
+    for lang, index in manifest:
         path = directory / f"{lang}-{index:04d}.wav"
         meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
         text, key = meta["text"], meta["id"]
         rows.append((path, text, lang, key))
         # Verify the actual decoded samples, independent of the platform's WAV header.
         fingerprint.append((lang, index, key, text, _pcm_digest(path)))
-    if sha256(json.dumps(fingerprint).encode()).hexdigest() != CORPUS_SHA256:
+    if sha256(json.dumps(fingerprint).encode()).hexdigest() != digest:
         raise ValueError("Sentence audio or transcripts changed")
     return rows
 
 
+def _load(cache: Path, manifest: Manifest, digest: str, module: str) -> list[Record]:
+    try:
+        return _verify(cache, manifest, digest)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Run python -m experiments.asr.{module}") from exc
+    except (KeyError, TypeError, ValueError, EOFError, wave.Error) as exc:
+        raise ValueError(f"Invalid sentence cache. Run python -m experiments.asr.{module}") from exc
+
+
 def records() -> list[Record]:
     """Read verified local (WAV path, verbatim transcript, language, sample ID) rows."""
-    try:
-        return _verify(CACHE)
-    except FileNotFoundError as exc:
-        raise FileNotFoundError("Run python -m experiments.asr.sentences") from exc
-    except (KeyError, TypeError, ValueError, EOFError, wave.Error) as exc:
-        raise ValueError("Invalid sentence cache. Run python -m experiments.asr.sentences") from exc
+    return _load(CACHE, _manifest(), CORPUS_SHA256, "sentences")
 
 
 def _get(url: str) -> tuple[bytes, str | None]:
@@ -126,20 +131,24 @@ def _fetch(directory: Path, item: tuple[str, int]) -> None:
     path.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
 
 
-def prepare() -> None:
+def _prepare(cache: Path, manifest: Manifest, digest: str) -> None:
     try:
-        records()
+        _verify(cache, manifest, digest)
         return
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, KeyError, TypeError, ValueError, EOFError, wave.Error):
         pass
-    CACHE.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=CACHE) as temp:
+    cache.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=cache) as temp:
         work = Path(temp)
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(lambda item: _fetch(work, item), _manifest()))
-        for wav, *_ in _verify(work):
+            list(pool.map(lambda item: _fetch(work, item), manifest))
+        for wav, *_ in _verify(work, manifest, digest):
             for file in (wav, wav.with_suffix(".json")):
-                file.replace(CACHE / file.name)
+                file.replace(cache / file.name)
+
+
+def prepare() -> None:
+    _prepare(CACHE, _manifest(), CORPUS_SHA256)
 
 
 if __name__ == "__main__":
