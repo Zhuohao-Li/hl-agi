@@ -119,15 +119,16 @@ def test_rejects_incompatible_options(options):
         demo.transcribe("zh", "unused.wav", **options)
 
 
-def test_cli_prints_only_transcript(monkeypatch, capfd):
+@pytest.mark.parametrize("mode", ["lm3", "scaled"])
+def test_cli_prints_only_transcript(monkeypatch, capfd, mode):
     def transcribe(**kwargs):
-        assert kwargs["lm"] == "lm3"
+        assert kwargs["lm"] == mode
         os.write(1, b"Kaldi output\n")
         os.write(2, b"Kaldi diagnostic\n")
         return "hello"
 
     monkeypatch.setattr(demo, "transcribe", transcribe)
-    monkeypatch.setattr(sys, "argv", ["kaldi_listen", "en", "unused.wav"])
+    monkeypatch.setattr(sys, "argv", ["kaldi_listen", "en", "unused.wav", "--lm", mode])
     demo.main()
     assert capfd.readouterr() == ("hello\n", "")
 
@@ -192,3 +193,32 @@ def test_ensemble_matches_benchmark_choices(tmp_path, monkeypatch, lang):
     assert calls == (
         ["direct", "lm3", "words", "dense"] if lang == "zh" else ["direct", "large", "vox"]
     )
+
+
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_scaled_listen_stages_only_the_frozen_languages_inputs(tmp_path, monkeypatch, lang):
+    source = tmp_path / "scale" / lang
+    _recipe(source, "direct")
+    (source / "data/lang_full").mkdir()
+    (source.parent / "voxforge").mkdir()
+    calls = []
+    monkeypatch.setattr(demo.kaldi_recipe, "features", lambda *args: None)
+    monkeypatch.setattr(demo.kaldi_decode, "decode", lambda *args, **kw: calls.append("direct"))
+    monkeypatch.setattr(demo.kaldi_full, "rescore", lambda *args: calls.append("full"))
+    monkeypatch.setattr(demo.kaldi_vox, "decode", lambda *args: calls.append("vox"))
+    monkeypatch.setattr(demo.kaldi_vox_adapt, "decode", lambda *args: calls.append("adapt"))
+
+    def predict(root, split, language):
+        assert (root / "exp/sat/final.mdl").resolve() == source / "exp/sat/final.mdl"
+        assert not (root / "data/listen/text").exists()
+        assert (split, language) == ("listen", lang)
+        return {demo._UTT: ["one", "two"]}
+
+    monkeypatch.setattr(demo.kaldi_scaled, "predict", predict)
+    wav = _wav(tmp_path / "one.wav")
+    result = demo.transcribe(lang, wav, base=tmp_path, lm="scaled")
+    assert result == ("one two" if lang == "en" else "onetwo")
+    assert calls == (["direct", "full", "vox", "adapt"] if lang == "en" else ["direct"])
+    assert not (source / "data/listen").exists()
+    with pytest.raises(ValueError, match="fixed"):
+        demo.transcribe(lang, wav, base=tmp_path, lm="scaled", wip=1)

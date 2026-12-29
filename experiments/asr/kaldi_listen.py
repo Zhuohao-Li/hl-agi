@@ -13,20 +13,23 @@ from . import (
     kaldi_compare,
     kaldi_context,
     kaldi_decode,
+    kaldi_full,
     kaldi_fusion,
     kaldi_large,
     kaldi_mbr,
     kaldi_recipe,
     kaldi_rescore,
+    kaldi_scaled,
     kaldi_score,
     kaldi_vox,
+    kaldi_vox_adapt,
 )
 from .kaldi_setup import BASE
 
 _UTT = "speaker-000001"
 _MODES = {
-    "en": ("lm3", "books", "direct", "hl", "ensemble"),
-    "zh": ("lm3", "words", "dense", "direct", "hl", "ensemble"),
+    "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled"),
+    "zh": ("lm3", "words", "dense", "direct", "hl", "ensemble", "scaled"),
 }
 
 
@@ -72,16 +75,21 @@ def _stage(work, source, wav, lm):
     return graph, work / graphdir / "words.txt"
 
 
-def _ensemble(work, source, lang, wav):
+def _ensemble(work, source, lang, wav, *, scaled=False):
     _stage(work, source, wav, "direct")
     kaldi_recipe.features(work, lang, "listen", 1)
     kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
+    if scaled and lang == "zh":
+        return kaldi_scaled.predict(work, "listen", lang)
     if lang == "en":
-        for part in ("data/lang_books", "data/lang_large"):
+        for part in ("data/lang_books", "data/lang_full" if scaled else "data/lang_large"):
             (work / part).symlink_to((source / part).resolve(strict=True))
-        kaldi_large.rescore(work, "listen")
+        (kaldi_full if scaled else kaldi_large).rescore(work, "listen")
         (work.parent / "voxforge").symlink_to((source.parent / "voxforge").resolve(strict=True))
         kaldi_vox.decode(work, "listen")
+        if scaled:
+            kaldi_vox_adapt.decode(work, "listen")
+            return kaldi_scaled.predict(work, "listen", lang)
         return kaldi_fusion.predict(work, "listen", large=True)
 
     for part in ("exp/sat/graph_lm3", "exp/sat/graph_words", "data/lang_lm3", "data/lang_dense"):
@@ -118,19 +126,22 @@ def transcribe(lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, tem
     """Decode WAV without creating a transcript or a decode directory in the trained recipe."""
     if lm not in _MODES.get(lang, ()):
         raise ValueError(
-            "Use ensemble, hl, lm3 or direct for either language, books for English or words/dense for Mandarin"
+            "Use scaled, ensemble, hl, lm3 or direct for either language, books for English or words/dense for Mandarin"
         )
     if not all(map(math.isfinite, (lmwt, wip, temperature))) or lmwt <= 0 or temperature <= 0:
         raise ValueError("Expected positive finite lmwt and temperature, and finite wip")
     if not mbr and temperature != 1:
         raise ValueError("--temperature requires --mbr")
-    if lm in ("hl", "ensemble") and (mbr or lmwt != 12 or wip != 0):
+    if lm in ("hl", "ensemble", "scaled") and (mbr or lmwt != 12 or wip != 0):
         raise ValueError("Combined systems use fixed decoder settings")
     wav = Path(wav).resolve(strict=True)
     _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
-        if lm == "ensemble":
+        if lm == "scaled":
+            source = Path(base) / kaldi_scaled.SYSTEM[lang] / lang
+            rows = _ensemble(work, source, lang, wav, scaled=True)
+        elif lm == "ensemble":
             rows = _ensemble(work, Path(base) / lang, lang, wav)
         elif lm == "hl":
             rows = _heuristic(work, Path(base) / lang, lang, wav)
@@ -160,7 +171,7 @@ def main():
     parser.add_argument("--base", type=Path, default=BASE)
     parser.add_argument(
         "--lm",
-        choices=("lm3", "books", "direct", "words", "dense", "hl", "ensemble"),
+        choices=sorted(set().union(*_MODES.values())),
         default="lm3",
     )
     parser.add_argument("--lmwt", type=float, default=12, help="Inverse acoustic scale")
