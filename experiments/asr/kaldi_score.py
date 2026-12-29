@@ -1,8 +1,8 @@
 """Score lattice-best-path ark,t output against a complete Kaldi data split.
 
 Run python -m experiments.asr.kaldi_score data/dev graph/words.txt hyp.txt
-with the words.txt belonging to the decoding graph. The reference text is
-already segmented into English words or Mandarin characters by kaldi_data.
+with the words.txt belonging to the decoding graph. Add --characters for
+Mandarin graphs that emit multi-character words.
 """
 
 import argparse
@@ -46,10 +46,19 @@ def _words(path: Path) -> dict[int, str]:
     return words
 
 
+def _characters(words: list[str]) -> list[str]:
+    # Match the alphanumeric units in speech.tokens(..., "zh"). Preserve
+    # special symbols such as <unk> and [noise] as one token each.
+    return [unit for word in words for unit in (word if word.isalnum() else (word,))]
+
+
 def read(
-    data_dir: Path | str, words_txt: Path | str, hyp_txt: Path | str
+    data_dir: Path | str, words_txt: Path | str, hyp_txt: Path | str, *, characters: bool = False
 ) -> list[tuple[str, int, int, int]]:
-    """Return (original ID, reference tokens, decoded tokens, edits) in text order."""
+    """Return (original ID, reference tokens, decoded tokens, edits) in text order.
+
+    With characters=True, split both sides before counting tokens and edits.
+    """
     directory = Path(data_dir)
     refs = _keyed(directory / "text")
     mapping = _keyed(directory / "id_map.tsv")
@@ -78,6 +87,8 @@ def read(
             word = words[int(item)]
             if word:
                 hyp.append(word)
+        if characters:
+            ref, hyp = _characters(ref), _characters(hyp)
         scores.append((mapping[key][0], len(ref), len(hyp), edits(ref, hyp)))
     return scores
 
@@ -87,8 +98,11 @@ def main():
     parser.add_argument("data_dir", type=Path, help="Split with text and id_map.tsv")
     parser.add_argument("words_txt", type=Path, help="graph/words.txt or data/lang/words.txt")
     parser.add_argument("hyp_txt", type=Path, help="lattice-best-path text archive")
+    parser.add_argument(
+        "--characters", action="store_true", help="Score characters, keeping special symbols intact"
+    )
     args = parser.parse_args()
-    rows = read(args.data_dir, args.words_txt, args.hyp_txt)
+    rows = read(args.data_dir, args.words_txt, args.hyp_txt, characters=args.characters)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["id", "reference", "recognized", "edits"])
     writer.writerows(rows)

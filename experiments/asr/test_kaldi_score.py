@@ -78,3 +78,29 @@ def test_cli_reports_token_weighted_error_rate(files, monkeypatch, capsys):
     ]
     assert "utterances=3, empty=1" in output.err
     assert "2/6 = 33.33%" in output.err
+
+
+def test_character_counts_include_unknowns_and_missing_utterances(files):
+    data, words, hyp = files
+    (data / "text").write_text("u2 你好 <unk>\nu1 你 好\nu3 上海\n", encoding="utf-8")
+    words.write_text("你 1\n好 2\n你好 3\n<UNK> 4\n[noise] 5\n", encoding="utf-8")
+    hyp.write_text("u2 1 2 4 5\nu1 3\n", encoding="utf-8")
+    assert kaldi_score.read(*files, characters=True) == [
+        ("002", 3, 4, 1),
+        ("原句", 2, 2, 0),
+        ("003", 2, 0, 2),
+    ]
+    assert kaldi_score.read(*files)[1] == ("原句", 2, 1, 2)
+
+
+def test_character_cli(files, monkeypatch, capsys):
+    data, words, hyp = files
+    (data / "text").write_text("u1 上海\n", encoding="utf-8")
+    (data / "id_map.tsv").write_text("u1\t原句\n", encoding="utf-8")
+    words.write_text("上山 1\n", encoding="utf-8")
+    hyp.write_text("u1 1\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["kaldi_score", *map(str, files), "--characters"])
+    kaldi_score.main()
+    output = capsys.readouterr()
+    assert output.out.splitlines()[-1] == "原句,2,2,1"
+    assert "1/2 = 50.00%" in output.err
