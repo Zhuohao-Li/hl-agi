@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>HL-AGI · 策略回放</title>
+  <link rel="stylesheet" href="replay.css">
+  <script defer src="traces.js"></script>
+  <script defer src="replay.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <span class="brand"><span aria-hidden="true">∿</span> HL-AGI</span>
+    <span>MuJoCo &nbsp; / &nbsp; 开发集实测</span>
+  </header>
+  <div class="toolbar">
+    <nav aria-label="选择任务">
+      <button data-task="reacher">双关节机械臂</button>
+      <button data-task="pendulum">倒立摆</button>
+    </nav>
+    <label>开局种子
+      <select id="seed"><option>0</option><option selected>5</option></select>
+    </label>
+  </div>
+  <section aria-label="实验目标">
+    <h1 id="question"></h1>
+    <p id="intro"></p>
+  </section>
+  <section class="pair" aria-label="同步对照">
+    <article class="baseline"></article>
+    <article class="improved"></article>
+  </section>
+  <template id="panel">
+    <div class="head">
+      <div><h2></h2><small></small></div>
+      <div class="total"><small>最终回报</small><strong></strong></div>
+    </div>
+    <svg viewBox="0 0 440 240" aria-hidden="true"></svg>
+    <div class="readings"><span></span><span></span></div>
+  </template>
+  <section class="player" aria-label="回放控制">
+    <div class="controls">
+      <button id="play"></button>
+      <span id="step"></span>
+      <input id="slider" type="range" min="0" value="0" aria-label="仿真步数">
+      <span id="time"></span>
+      <select aria-label="播放速度" id="speed">
+        <option value="0.125">⅛ ×</option>
+        <option value="0.25">¼ ×</option>
+        <option value="0.5">½ ×</option>
+        <option value="1">1 ×</option>
+        <option value="2">2 ×</option>
+        <option value="4">4 ×</option>
+        <option value="8">8 ×</option>
+      </select>
+    </div>
+    <div class="key">
+      <b id="measure"></b>
+      <span class="baseline">基线</span><span class="improved">改进</span>
+    </div>
+    <div class="chart">
+      <div class="scale"><span id="high"></span><span id="low"></span></div>
+      <svg id="plot" viewBox="0 0 900 92" role="img"></svg>
+    </div>
+  </section>
+  <footer>
+    <span id="source"></span>
+    <span>同一种子，独立运行。回合结束后保留最后一帧。</span>
+  </footer>
+  <noscript>请启用 JavaScript 查看本地轨迹。</noscript>
+</main>
+</body>
+</html>
