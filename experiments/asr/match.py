@@ -8,21 +8,23 @@ from collections.abc import Callable
 
 import numpy as np
 
-_DIM = 13
 _MAX_CELLS = 2_000_000  # bound the size of each batch's frame-cost matrix
 
 
 def _check(features: np.ndarray) -> None:
-    if features.ndim != 2 or features.shape[1] != _DIM or not len(features):
-        raise ValueError("expected at least one frame with 13 features")
+    if features.ndim != 2 or features.shape[1] not in (13, 26) or not len(features):
+        raise ValueError("expected at least one frame with 13 features or 26 including slopes")
     if features.dtype != np.int8:
         raise TypeError("expected int8 features")
 
 
 def _batches(query: np.ndarray, references: list[np.ndarray], score: Callable) -> np.ndarray:
     _check(query)
+    dim = query.shape[1]
     for ref in references:
         _check(ref)
+        if ref.shape[1] != dim:
+            raise ValueError("query and reference feature widths differ")
     # Group similar durations so that a single long clip cannot inflate every
     # matrix. Scatter the results back into the caller's template order.
     result = np.empty(len(references))
@@ -32,7 +34,7 @@ def _batches(query: np.ndarray, references: list[np.ndarray], score: Callable) -
         count = max(1, _MAX_CELLS // (len(query) * width))
         batch = indices[-count:]
         del indices[-count:]
-        padded = np.zeros((len(batch), width, _DIM), dtype=np.int8)
+        padded = np.zeros((len(batch), width, dim), dtype=np.int8)
         lengths = np.array([len(references[i]) for i in batch])
         for row, i in enumerate(batch):
             padded[row, : lengths[row]] = references[i]
@@ -49,7 +51,7 @@ def _uniform(query, padded, lengths):
     ref_idx = ((2 * step + 1) * lengths[:, None] // (2 * n)).clip(max=padded.shape[1] - 1)
     diff = query[query_idx].astype(np.int32) - padded[np.arange(len(lengths))[:, None], ref_idx]
     squared = np.einsum("ijk,ijk->ij", diff, diff)
-    return np.sum(squared, axis=1, where=step < n) / (n[:, 0] * _DIM)
+    return np.sum(squared, axis=1, where=step < n) / (n[:, 0] * query.shape[1])
 
 
 def uniform_distances(query: np.ndarray, references: list[np.ndarray]) -> np.ndarray:
@@ -58,12 +60,12 @@ def uniform_distances(query: np.ndarray, references: list[np.ndarray]) -> np.nda
 
 
 def _dtw(query, padded, lengths):
-    batch, width, _ = padded.shape
+    batch, width, dim = padded.shape
     height = len(query)
-    # The squared norms and dot products of 13 int8 features are exactly
+    # The squared norms and dot products of up to 26 int8 features are exactly
     # representable as float32. Use one matrix product for all template frames.
     x = query.astype(np.float32)
-    y = np.ascontiguousarray(padded.transpose(1, 0, 2), dtype=np.float32).reshape(-1, _DIM)
+    y = np.ascontiguousarray(padded.transpose(1, 0, 2), dtype=np.float32).reshape(-1, dim)
     cost = np.dot(x, y.T)
     cost *= -2
     cost += np.einsum("ij,ij->i", x, x)[:, None]
@@ -91,7 +93,7 @@ def _dtw(query, padded, lengths):
         if total > height:
             ends[lo] = curr[lo]  # D[height,lo] before the rolling buffer advances.
         older, prev, curr = prev, curr, older
-    return ends[lengths, np.arange(batch)] / ((height + lengths) * _DIM)
+    return ends[lengths, np.arange(batch)] / ((height + lengths) * dim)
 
 
 def distances(query: np.ndarray, references: list[np.ndarray]) -> np.ndarray:
