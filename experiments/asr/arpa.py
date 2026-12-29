@@ -11,6 +11,7 @@ import struct
 import zlib
 from hashlib import sha256
 from heapq import nlargest
+from pathlib import Path
 from urllib.request import urlopen
 
 from . import listen
@@ -148,8 +149,8 @@ class Associations:
 class Reference:
     """Unquantized ARPA log probabilities with conventional suffix backoff.
 
-    Only retain n-grams the given vocabulary can emit. This more expensive
-    reader is used for comparisons, not for decoding from the compact file.
+    Only retain n-grams the given vocabulary can emit. Reading the original
+    ARPA archive requires more memory than loading the compact table.
     """
 
     context = 2
@@ -196,15 +197,24 @@ class Combined:
         return max(local, 0.75 * strength) if strength > 0 else local
 
 
+def source(labels):
+    """Read the verified local OpenSLR file. Never download during inference."""
+    if not FILE.is_file() or sha256(FILE.read_bytes()).hexdigest() != SHA256:
+        raise ValueError("Prepare the LibriSpeech LM using python -m experiments.asr.arpa")
+    with gzip.open(FILE, "rt", encoding="utf8") as fp:
+        return Reference(fp, labels)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, default=8192)
     parser.add_argument("--triples", type=int, default=4096)
+    parser.add_argument("--output", type=Path, default=CACHE / "en.arpa-bonus")
     args = parser.parse_args()
     model = listen.load((CACHE / "en-wide.hlc").read_bytes())
     with gzip.open(prepare(), "rt", encoding="utf8") as fp:
         blob = extract(fp, model[2], args.pairs, args.triples)
-    (CACHE / "en.arpa-bonus").write_bytes(blob)
+    args.output.write_bytes(blob)
     print(FILE.stat().st_size, len(blob), len(Associations(blob, model[2]).bonus))
 
 
