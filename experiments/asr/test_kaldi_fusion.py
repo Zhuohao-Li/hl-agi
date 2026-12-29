@@ -81,3 +81,16 @@ def test_missing_utterance_is_rejected(recipe):
     (recipe / "exp/vox/decode_vox_demo/num_jobs").write_text("3")
     with pytest.raises(ValueError, match="different utterance"):
         predict(recipe, "demo")
+
+
+def test_separate_vocabularies_for_large_and_adapted_graphs(recipe):
+    for old, new in [
+        ("data/lang_books", "data/lang_large"),
+        ("exp/vox/graph_vox", "exp/vox/graph_adapt"),
+        ("exp/sat/decode_books_demo", "exp/sat/decode_large_direct_demo"),
+        ("exp/vox/decode_vox_demo", "exp/vox/decode_adapt_demo"),
+    ]:
+        (recipe / old).rename(recipe / new)
+    assert predict(recipe, "demo", large=True, adapted=True) == {
+        k: ["blue" if k in "ace" else "red"] for k in "abcdef"
+    }

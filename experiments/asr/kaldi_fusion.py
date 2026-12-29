@@ -7,11 +7,17 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 from .kaldi_score import _words
 
-# Decoder, graph symbol table, inverse acoustic scale, posterior temperature.
-_SYSTEMS = (
-    ("exp/sat/decode_books_", "data/lang_books/words.txt", 12, 1.5),
-    ("exp/vox/decode_vox_", "exp/vox/graph_vox/words.txt", 9, 1),
-)
+
+def _systems(large, adapted):
+    # The larger trigram is used after first-pass decoding with the books graph.
+    # Its sharper posterior worked better on dev without temperature smoothing.
+    sat = "large_direct" if large else "books"
+    lm = "large" if large else "books"
+    vox = "adapt" if adapted else "vox"
+    return (
+        (f"exp/sat/decode_{sat}_", f"data/lang_{lm}/words.txt", 12, 1 if large else 1.5),
+        (f"exp/vox/decode_{vox}_", f"exp/vox/graph_{vox}/words.txt", 9, 1),
+    )
 
 
 def _run(root, command, *args, **streams):
@@ -69,7 +75,7 @@ def _prepare(root, directory, codes, lmwt, temperature, index):
     return _ordered_index(index)
 
 
-def predict(root: Path, split: str) -> dict[str, list[str]]:
+def predict(root: Path, split: str, *, large=False, adapted=False) -> dict[str, list[str]]:
     """Return one word sequence per Kaldi ID using only graphs and decoded lattices."""
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", split):
         raise ValueError("Invalid split name")
@@ -78,7 +84,9 @@ def predict(root: Path, split: str) -> dict[str, list[str]]:
     with TemporaryDirectory() as tmp:
         indices = [Path(tmp) / name for name in ("books.scp", "vox.scp")]
         keys = []
-        for (prefix, symbols, lmwt, temp), index in zip(_SYSTEMS, indices, strict=True):
+        for (prefix, symbols, lmwt, temp), index in zip(
+            _systems(large, adapted), indices, strict=True
+        ):
             table = _words(root / symbols)
             codes = {i: vocabulary.setdefault(w, len(vocabulary)) for i, w in sorted(table.items())}
             keys.append(_prepare(root, root / (prefix + split), codes, lmwt, temp, index))
