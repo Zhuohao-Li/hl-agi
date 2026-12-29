@@ -40,16 +40,22 @@ def _rows(lang, split):
 
 
 def export(lang: str, root: Path, split: str, *, by_speaker=False):
+    if by_speaker and split not in ("holdout", "fresh"):
+        raise ValueError("--by-speaker requires --split holdout or --split fresh")
+    return write_rows(lang, root, split, _rows(lang, split), by_speaker=by_speaker)
+
+
+def write_rows(lang: str, root: Path, split: str, records, *, by_speaker=False):
     """Write five UTF-8 files sorted by Kaldi key. Return utterance and speaker counts."""
+    if not split.isidentifier():
+        raise ValueError("Expected a simple split name")
     if by_speaker:
-        if split not in ("holdout", "fresh"):
-            raise ValueError("--by-speaker requires --split holdout or --split fresh")
         from .kaldi_groups import speaker_id
 
     speakers = defaultdict(list)
     rows = []
     seen = set()
-    for i, (path, text, speaker, original) in enumerate(_rows(lang, split)):
+    for i, (path, text, speaker, original) in enumerate(records):
         if by_speaker:
             speaker = speaker_id(lang, split, original)
         words = tokens(text, lang)

@@ -104,7 +104,7 @@ def main():
     p.add_argument("--lm", choices=LMS, default="lm3")
     p.add_argument(
         "--split",
-        choices=("train", "dev", "fresh", "holdout", "fresh_spk", "holdout_spk"),
+        choices=("train", "dev", "check", "fresh", "holdout", "fresh_spk", "holdout_spk"),
         default="dev",
     )
     args = p.parse_args()

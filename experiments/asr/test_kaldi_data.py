@@ -139,3 +139,11 @@ def test_by_speaker_does_not_target_training_or_dev(tmp_path):
         with pytest.raises(ValueError, match="by-speaker"):
             kaldi_data.export("zh", tmp_path, split, by_speaker=True)
     assert not (tmp_path / "data").exists()
+
+
+def test_write_external_rows(tmp_path):
+    rows = [(tmp_path / "sample.wav", "Test", "unique", "a")]
+    with pytest.raises(ValueError, match="split name"):
+        kaldi_data.write_rows("en", tmp_path, "../train", rows)
+    assert kaldi_data.write_rows("en", tmp_path, "check", iter(rows)) == (1, 1)
+    assert _mapping(tmp_path / "data/check", "text") == {"unique-000000": "test"}
