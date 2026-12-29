@@ -9,22 +9,27 @@ from .language import Lexicon, fit_pairs
 from .speech import CACHE, Speech, tokens
 
 
-def compile_voice(model, pairs=None):
+def compile_voice(model, pairs=None, *, lex=None, context=b""):
     """Keep the cheapest spelling for each state path, preserving decoder tie order."""
-    lex = Lexicon(model, pairs)
+    if lex is None:
+        lex = Lexicon(model, pairs)
     winners = {}
     for i, path in enumerate(lex.words):
         if path not in winners or lex.penalty[i] < lex.penalty[winners[path]]:
             winners[path] = i
     acoustic = pack(model.emissions)
     raw = bytearray(model.lang.encode() + struct.pack("<I", len(acoustic)) + acoustic)
+    if context:
+        if len(context) % 22:
+            raise ValueError("Malformed four-bit context records")
+        raw += struct.pack("<H", len(context) // 22) + context
     for i in sorted(winners.values()):
         # One phone consumes three successive states. Store just its zero-based ID.
         phones = bytes((s - 1) // 3 for s in lex.words[i][::3])
         label = " ".join(lex.spelling[i]).encode()
         raw += struct.pack("<BBh", len(label), len(phones), round(lex.penalty[i] * 128))
         raw += label + phones
-    return b"HLC1" + zlib.compress(raw, 9)
+    return (b"HLC2" if context else b"HLC1") + zlib.compress(raw, 9)
 
 
 def export(lang, k):

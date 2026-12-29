@@ -110,7 +110,7 @@ def decode(cost, words, penalty):
 
 
 def load(data):
-    if not data.startswith(b"HLC1"):
+    if not data.startswith((b"HLC1", b"HLC2")):
         raise ValueError("Expected a compact voice")
     raw = zlib.decompress(data[4:])
     lang, size, k, s, d = struct.unpack_from("<2sIHHH", raw)
@@ -123,6 +123,23 @@ def load(data):
     w = np.frombuffer(raw, "u1", k * s, 12 + len(codes)).reshape(k, s)
     weight = np.exp(-w.astype("f") / 30)
     pos = 6 + size
+    params = mean, var, weight / weight.sum(0)
+    lookup = {}
+    if data.startswith(b"HLC2"):
+        count = struct.unpack_from("<H", raw, pos)[0]
+        pos += 2
+        rows = np.frombuffer(raw, "u1", count * 22, pos).reshape(count, 22)
+        pos += count * 22
+        ids, neighbors = rows[:, 0], rows[:, 1]
+        if not count or not ids.min() or rows[:, :2].max() >= s:
+            raise ValueError("Invalid context state")
+        lookup = {
+            (int(a), int(b)): s + i for i, (a, b) in enumerate(zip(ids, neighbors, strict=True))
+        }
+        q = rows[:, 2:]
+        nibble = np.stack((q & 15, q >> 4), axis=2).reshape(count, 40)[:, :39]
+        shift = ((nibble ^ 8).astype("f") - 8) / 10
+        params += ((mean[:, ids] + shift, var[:, ids], params[2][:, ids]),)
     labels, words, penalty = [], [], []
     while pos < len(raw):
         n, p, cost = struct.unpack_from("<BBh", raw, pos)
@@ -132,19 +149,33 @@ def load(data):
         path = tuple(3 * i + j for i in raw[pos : pos + p] for j in (1, 2, 3))
         if not n or not p or len(path) != 3 * p or max(path) >= s:
             raise ValueError("Invalid pronunciation")
+        if lookup:
+            padded = (0, *path, 0)
+
+            def resolve(i, a, padded=padded):
+                other = padded[i - 1] if a % 3 == 1 else padded[i + 1] if a % 3 == 0 else 0
+                return lookup.get((a, other), lookup.get((a, 0), a))
+
+            path = tuple(resolve(i, a) for i, a in enumerate(path, 1))
         words.append(path)
         penalty.append(cost / 128)
         pos += p
-    return lang.decode(), (mean, var, weight / weight.sum(0)), labels, words, np.array(penalty)
+    return lang.decode(), params, labels, words, np.array(penalty)
 
 
-def predict(model, samples):
+def predict(model, samples, search=decode):
     _, params, labels, words, penalty = model
 
     def score(x):
-        return emissions(x, *params)
+        return emissions(x, *params[:3])
 
-    ids = decode(score(features(samples, score)), words, penalty)
+    x = features(samples, score)
+    cost = score(x)
+    if len(params) > 3:
+        # Bound the temporary frame-by-component matrix for larger inventories.
+        extra = np.vstack([emissions(x[i : i + 96], *params[3]) for i in range(0, len(x), 96)])
+        cost = np.column_stack((cost, extra))
+    ids = search(cost, words, penalty)
     return [token for i in ids for token in labels[i].split()]
 
 
