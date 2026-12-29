@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from experiments.asr.kaldi_fusion import _ordered_index, _remap, predict
+from experiments.asr import kaldi_fusion
+from experiments.asr.kaldi_fusion import _ordered_index, _remap, mix, predict, session
 
 
 def test_relabel_arcs_only():
@@ -94,3 +95,67 @@ def test_separate_vocabularies_for_large_and_adapted_graphs(recipe):
     assert predict(recipe, "demo", large=True, adapted=True) == {
         k: ["blue" if k in "ace" else "red"] for k in "abcdef"
     }
+
+
+def test_three_way_fusion_and_session_scope(recipe, monkeypatch):
+    shutil.copytree(recipe / "data/lang_books", recipe / "data/lang_large")
+    shutil.copytree(recipe / "data/lang_books", recipe / "exp/sat/graph_direct")
+    for name in ("large_direct", "direct"):
+        shutil.copytree(
+            recipe / "exp/sat/decode_books_demo", recipe / f"exp/sat/decode_{name}_demo"
+        )
+    graph = recipe / "exp/vox/graph_adapt"
+    graph.mkdir()
+    (graph / "words.txt").write_text("<eps> 0\nblue 5\nred 1\n")
+    _shards(
+        recipe / "exp/vox/decode_adapt_demo",
+        ["fe", "dc", "ab"],
+        {k: f"0 1 {5 if k in 'ab' else 1} 0,0,1\n" for k in "abcdef"},
+    )
+    archives = []
+    original = kaldi_fusion._archive
+
+    def track(root, directory, codes, target):
+        archives.append(target)
+        original(root, directory, codes, target)
+
+    monkeypatch.setattr(kaldi_fusion, "_archive", track)
+    expected = {k: ["blue" if k == "a" else "red"] for k in "abcdef"}
+    with session(recipe, "demo") as engine:
+        assert engine.mix(weight=0.4) == expected
+        assert engine.mix(weight=0.7) == {k: ["red"] for k in "abcdef"}
+        assert engine.mix(weight=0.4, penalty=0) == expected
+        assert len(archives) == 3
+        assert engine.mix(primary="direct", weight=0.4) == expected
+        assert len(archives) == 4
+    assert all(not path.exists() for path in archives)
+    assert mix(recipe, "demo", weight=0.4) == expected
+    assert len(archives) == 7
+
+
+def test_full_primary_only_and_word_penalty(recipe):
+    # No adapted graph exists here. A zero-weight source must not be read.
+    shutil.copytree(recipe / "data/lang_books", recipe / "data/lang_full")
+    _shards(
+        recipe / "exp/sat/decode_full_demo",
+        ["a"],
+        {"a": "0 1 1 0,0,1_2\n0 2 1 0,0,1\n2 1 2 0.75,0,2\n"},
+    )
+    with session(recipe, "demo") as engine:
+        assert engine.mix(primary="full", weight=1, penalty=0) == {"a": ["red"]}
+        assert engine.mix(primary="full", weight=1) == {"a": ["red", "blue"]}
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"primary": "vox"},
+        {"weight": -1},
+        {"weight": 1.1},
+        {"weight": float("nan")},
+        {"penalty": float("inf")},
+    ],
+)
+def test_invalid_mix_parameters(tmp_path, kwargs):
+    with pytest.raises(ValueError):
+        mix(tmp_path, "dev", **kwargs)

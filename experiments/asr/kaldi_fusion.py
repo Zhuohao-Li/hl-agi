@@ -1,23 +1,23 @@
-"""Combine English books and vox lattice posteriors before minimum-risk decoding."""
+"""Combine English lattice posteriors before minimum-risk decoding."""
 
+import math
 import re
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from .kaldi_score import _words
 
-
-def _systems(large, adapted):
-    # The larger trigram is used after first-pass decoding with the books graph.
-    # Its sharper posterior worked better on dev without temperature smoothing.
-    sat = "large_direct" if large else "books"
-    lm = "large" if large else "books"
-    vox = "adapt" if adapted else "vox"
-    return (
-        (f"exp/sat/decode_{sat}_", f"data/lang_{lm}/words.txt", 12, 1 if large else 1.5),
-        (f"exp/vox/decode_{vox}_", f"exp/vox/graph_{vox}/words.txt", 9, 1),
-    )
+# Acoustic model directory, word IDs, inverse acoustic scale, posterior temperature.
+_SYSTEMS = {
+    "books": ("sat", "data/lang_books/words.txt", 12, 1.5),
+    "direct": ("sat", "exp/sat/graph_direct/words.txt", 12, 1),
+    "large_direct": ("sat", "data/lang_large/words.txt", 12, 1),
+    "full": ("sat", "data/lang_full/words.txt", 12, 1),
+    "vox": ("vox", "exp/vox/graph_vox/words.txt", 9, 1),
+    "adapt": ("vox", "exp/vox/graph_adapt/words.txt", 9, 1),
+}
 
 
 def _run(root, command, *args, **streams):
@@ -53,62 +53,116 @@ def _ordered_index(path):
     return set(index)
 
 
-def _prepare(root, directory, codes, lmwt, temperature, index):
+def _archive(root, directory, codes, target):
     jobs = int((directory / "num_jobs").read_text())
     if jobs < 1:
         raise ValueError("Expected at least one lattice job")
     shards = [directory / f"lat.{i}.gz" for i in range(1, jobs + 1)]
-    with TemporaryFile() as raw, TemporaryFile() as mapped:
+    with TemporaryFile() as raw, target.open("wb") as mapped:
         _run(root, 'gzip -dc -- "$@" | lattice-copy ark:- ark,t:-', *shards, stdout=raw)
         raw.seek(0)
         _remap(raw, mapped, codes)
-        mapped.seek(0)
+
+
+class _Session:
+    def __init__(self, root, split, work):
+        self.root = root
+        self.split = split
+        self.work = work
+        self.vocabulary = {"": 0}
+        self.archives = {}
+        self.scaled = {}
+
+    def _prepare(self, name, penalty):
+        if (name, penalty) in self.scaled:
+            return self.scaled[name, penalty]
+        model, symbols, lmwt, temp = _SYSTEMS[name]
+        if name not in self.archives:
+            table = _words(self.root / symbols)
+            vocab = self.vocabulary
+            codes = {i: vocab.setdefault(w, len(vocab)) for i, w in sorted(table.items())}
+            directory = self.root / "exp" / model / f"decode_{name}_{self.split}"
+            archive = self.work / f"{name}.txt"
+            _archive(self.root, directory, codes, archive)
+            self.archives[name] = archive
+        # Charge word insertions before scaling the posterior temperature.
+        index = self.work / f"scaled-{len(self.scaled)}.scp"
         _run(
-            root,
-            'lattice-scale --acoustic-scale="$1" --lm-scale="$2" ark:- "ark,scp:$3,$4"',
-            str(1 / (lmwt * temperature)),
-            str(1 / temperature),
+            self.root,
+            'lattice-add-penalty --word-ins-penalty="$1" "ark:$2" ark:- | '
+            'lattice-scale --acoustic-scale="$3" --lm-scale="$4" ark:- "ark,scp:$5,$6"',
+            str(penalty),
+            self.archives[name],
+            str(1 / (lmwt * temp)),
+            str(1 / temp),
             index.with_suffix(".ark"),
             index,
-            stdin=mapped,
         )
-    return _ordered_index(index)
+        self.scaled[name, penalty] = (f"scp:{index}", _ordered_index(index))
+        return self.scaled[name, penalty]
+
+    def _combine(self, sources, penalty):
+        active = [(name, w) for name, w in sources if w]
+        inputs = [self._prepare(name, penalty) for name, _ in active]
+        keys = inputs[0][1]
+        if any(other != keys for _, other in inputs):
+            raise ValueError("Lattice systems contain different utterance IDs")
+        if len(inputs) == 1:
+            command = 'lattice-mbr-decode "$1" ark,t:-'
+            args = [inputs[0][0]]
+        else:
+            # Each lattice is normalized before mixing, regardless of graph size.
+            command = (
+                'weights=$1; shift; lattice-combine --lat-weights="$weights" "$@" ark:- | '
+                "lattice-mbr-decode ark:- ark,t:-"
+            )
+            args = [":".join(str(w) for _, w in active), *(path for path, _ in inputs)]
+        result = _run(self.root, command, *args, stdout=subprocess.PIPE)
+        words = {i: w for w, i in self.vocabulary.items()}
+        remaining = keys.copy()
+        output = {}
+        for line in result.stdout.splitlines():
+            key, *ids = line.split()
+            if key not in remaining:
+                raise ValueError(f"Unexpected or duplicate MBR output key {key!r}")
+            remaining.remove(key)
+            output[key.decode()] = [words[int(i)] for i in ids if int(i)]
+        if remaining:
+            raise ValueError("Incomplete MBR output")
+        return output
+
+    def predict(self, *, large=False, adapted=False):
+        sat = "large_direct" if large else "books"
+        vox = "adapt" if adapted else "vox"
+        return self._combine([(sat, 0.4), (vox, 0.6)], 0)
+
+    def mix(self, *, primary="large_direct", weight=0.5, penalty=-1.5):
+        if primary not in ("large_direct", "full", "direct"):
+            raise ValueError("Expected large_direct, full or direct")
+        if not 0 <= weight <= 1 or not math.isfinite(penalty):
+            raise ValueError("Expected a weight in [0, 1] and a finite insertion penalty")
+        secondary = (1 - weight) / 2
+        return self._combine([(primary, weight), ("vox", secondary), ("adapt", secondary)], penalty)
+
+
+@contextmanager
+def session(root: Path, split: str):
+    """Reuse prepared archives across predict() or mix() calls in one comparison."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", split):
+        raise ValueError("Invalid split name")
+    with TemporaryDirectory() as tmp:
+        yield _Session(Path(root).resolve(), split, Path(tmp))
 
 
 def predict(root: Path, split: str, *, large=False, adapted=False) -> dict[str, list[str]]:
-    """Return one word sequence per Kaldi ID using only graphs and decoded lattices."""
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+", split):
-        raise ValueError("Invalid split name")
-    root = Path(root).resolve()
-    vocabulary = {"": 0}
-    with TemporaryDirectory() as tmp:
-        indices = [Path(tmp) / name for name in ("books.scp", "vox.scp")]
-        keys = []
-        for (prefix, symbols, lmwt, temp), index in zip(
-            _systems(large, adapted), indices, strict=True
-        ):
-            table = _words(root / symbols)
-            codes = {i: vocabulary.setdefault(w, len(vocabulary)) for i, w in sorted(table.items())}
-            keys.append(_prepare(root, root / (prefix + split), codes, lmwt, temp, index))
-        if keys[0] != keys[1]:
-            raise ValueError("Lattice systems contain different utterance IDs")
-        # lattice-combine normalizes the total path mass of each lattice before union.
-        result = _run(
-            root,
-            'lattice-combine --lat-weights=0.4:0.6 "scp:$1" "scp:$2" ark:- | '
-            "lattice-mbr-decode ark:- ark,t:-",
-            *indices,
-            stdout=subprocess.PIPE,
-        )
+    """Run the original two-stream recognizer on existing lattices."""
+    with session(root, split) as fusion:
+        return fusion.predict(large=large, adapted=adapted)
 
-    words = {i: w for w, i in vocabulary.items()}
-    output = {}
-    for line in result.stdout.splitlines():
-        key, *ids = line.split()
-        if key not in keys[0]:
-            raise ValueError(f"Unexpected or duplicate MBR output key {key!r}")
-        keys[0].remove(key)
-        output[key.decode()] = [words[int(i)] for i in ids if int(i)]
-    if keys[0]:
-        raise ValueError("Incomplete MBR output")
-    return output
+
+def mix(
+    root: Path, split: str, *, primary="large_direct", weight=0.5, penalty=-1.5
+) -> dict[str, list[str]]:
+    """Give the primary model its weight and split the rest between VoxForge passes."""
+    with session(root, split) as fusion:
+        return fusion.mix(primary=primary, weight=weight, penalty=penalty)
