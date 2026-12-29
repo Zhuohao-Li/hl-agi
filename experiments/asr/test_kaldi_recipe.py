@@ -1,4 +1,5 @@
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,54 @@ def test_reject_incompatible_word_graph(tmp_path, monkeypatch):
         recipe.grammar(tmp_path, "zh", "words")
     with pytest.raises(ValueError, match="English only"):
         recipe.grammar(tmp_path, "zh", "books")
+    with pytest.raises(ValueError, match="Mandarin only"):
+        recipe.grammar(tmp_path, "en", "dense")
+
+
+def test_dense_grammar_uses_all_trigrams_and_same_word_ids(tmp_path, monkeypatch):
+    root = tmp_path.resolve() / "zh"
+    lang = root / "data/lang"
+    lang.mkdir(parents=True)
+    (lang / "words.txt").write_bytes(b"<eps> 0\n#0 1\n")
+    calls = []
+
+    def build(lang, directory, **options):
+        assert lang == "zh" and directory == root
+        assert options == {
+            "order": 3,
+            "min_bigram": 1,
+            "min_trigram": 1,
+            "output": root / "data/local/dense.arpa",
+        }
+        return options["output"]
+
+    monkeypatch.setattr(recipe.kaldi_lm, "build", build)
+    monkeypatch.setattr(recipe, "run", lambda *args: calls.append(args))
+    args = ["recipe", "zh", "grammar", "--base", str(tmp_path), "--lm", "dense"]
+    monkeypatch.setattr(sys, "argv", args)
+    recipe.main()
+    dense = root / "data/lang_dense"
+    assert (dense / "words.txt").read_bytes() == (lang / "words.txt").read_bytes()
+    assert calls == [
+        (
+            root,
+            "arpa2fst",
+            "--disambig-symbol=#0",
+            f"--read-symbol-table={dense}/words.txt",
+            root / "data/local/dense.arpa",
+            dense / "G.fst",
+        )
+    ]
+
+
+@pytest.mark.parametrize(("lang", "lm"), [("en", "books"), ("zh", "dense")])
+def test_separate_direct_decode_name(tmp_path, monkeypatch, lang, lm):
+    calls = []
+    monkeypatch.setattr(recipe, "run", lambda *args: calls.append(args))
+    args = ["recipe", lang, "graph", "--base", str(tmp_path), "--lm", lm]
+    monkeypatch.setattr(sys, "argv", args)
+    recipe.main()
+    assert calls[0][-3:] == (f"data/lang_{lm}", "exp/sat", "exp/sat/graph_direct")
 
 
 def test_gmm_only_training_resumes_after_failure(tmp_path):

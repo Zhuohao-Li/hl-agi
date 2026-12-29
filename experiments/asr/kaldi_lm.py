@@ -102,7 +102,9 @@ def _write(stream, levels, backoff):
     stream.write("\n\\end\\\n")
 
 
-def build(lang: str, root: Path, order: int, *, min_bigram=3, min_trigram=None) -> Path:
+def build(
+    lang: str, root: Path, order: int, *, min_bigram=3, min_trigram=None, output: Path | None = None
+) -> Path:
     """Use only the pinned training transcripts and the local pronunciation dictionary."""
     if lang == "zh":
         from .mandarin_text import sentences
@@ -117,7 +119,7 @@ def build(lang: str, root: Path, order: int, *, min_bigram=3, min_trigram=None) 
     local = Path(root) / "data/local"
     vocabulary = _lexicon(local / "dict/lexicon.txt")
     levels, backoff = _estimate(lang, sentences(), vocabulary, order, min_bigram, min_trigram)
-    target = local / f"lm{order}.arpa"
+    target = output or local / f"lm{order}.arpa"
     with target.open("w", encoding="utf-8", newline="\n") as stream:
         _write(stream, levels, backoff)
     return target
@@ -130,6 +132,7 @@ def main():
     parser.add_argument("--order", type=int, choices=(2, 3), required=True)
     parser.add_argument("--min-bigram", type=int, default=3)
     parser.add_argument("--min-trigram", type=int, help="Defaults to 5 for zh, 4 for en")
+    parser.add_argument("--output", type=Path, help="Override the default data/local/lmN.arpa")
     args = parser.parse_args()
     path = build(**vars(args))
     print(f"{path} ({path.stat().st_size:,} bytes)")

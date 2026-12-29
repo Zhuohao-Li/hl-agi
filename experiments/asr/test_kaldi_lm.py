@@ -102,6 +102,18 @@ def test_cli_tokenization_and_unknowns(
     assert {w for gram in probs for w in gram} == {"<s>", "</s>", *expected}
 
 
+def test_unpruned_output_preserves_the_first_pass_arpa(tmp_path, monkeypatch):
+    _dictionary(tmp_path, "<unk> SPN\n你 n i3\n好 h ao3\n")
+    monkeypatch.setattr(mandarin_text, "sentences", lambda: ["你好"])
+    original = kaldi_lm.build("zh", tmp_path, 3)
+    before = original.read_bytes()
+    dense = original.with_name("dense.arpa")
+    path = kaldi_lm.build("zh", tmp_path, 3, min_bigram=1, min_trigram=1, output=dense)
+    assert path == dense and original.read_bytes() == before
+    assert ("<s>", "你", "好") not in _read_arpa(original, 3)[0]
+    assert ("<s>", "你", "好") in _read_arpa(dense, 3)[0]
+
+
 def test_bad_dictionary_or_counts(tmp_path, monkeypatch):
     _dictionary(tmp_path, "<unk> SIL\n")
     with pytest.raises(ValueError, match="SPN"):

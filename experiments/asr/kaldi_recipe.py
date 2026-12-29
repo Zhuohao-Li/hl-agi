@@ -9,7 +9,7 @@ from . import kaldi_books, kaldi_data, kaldi_lexicon, kaldi_lm
 from .kaldi_setup import BASE
 
 MODELS = ("mono", "tri1", "tri2", "sat")
-LMS = ("lm2", "lm3", "books", "words")
+LMS = ("lm2", "lm3", "books", "dense", "words")
 
 
 def run(root, *command):
@@ -64,6 +64,12 @@ def grammar(root, lang, lm):
         if lang != "en":
             raise ValueError("Books are English only")
         path = kaldi_books.build(root, order=3)
+    elif lm == "dense":
+        if lang != "zh":
+            raise ValueError("Dense character trigrams are Mandarin only")
+        path = kaldi_lm.build(
+            lang, root, order=3, min_bigram=1, min_trigram=1, output=root / "data/local/dense.arpa"
+        )
     elif lm == "words":
         if lang != "zh":
             raise ValueError("Phrase lexicon is Mandarin only")
@@ -112,12 +118,14 @@ def main():
     elif args.action == "train":
         run(root, "bash", Path(__file__).resolve().with_name("kaldi_train.sh"), str(args.nj))
     else:
+        # Reserve decode_books_* and decode_dense_* for rescored lattices.
+        graph = "direct" if args.lm in ("books", "dense") else args.lm
         run(
             root,
             "utils/mkgraph.sh",
             f"data/lang_{args.lm}",
             f"exp/{args.model}",
-            f"exp/{args.model}/graph_{'direct' if args.lm == 'books' else args.lm}",
+            f"exp/{args.model}/graph_{graph}",
         )
 
 

@@ -1,20 +1,24 @@
-"""Replace the training trigram with the books LM in existing Kaldi lattices."""
+"""Replace the pruned training trigram with a larger LM in existing Kaldi lattices."""
 
 import argparse
 import re
 import subprocess
 from pathlib import Path
 
+LMS = ("books", "dense")
 
-def rescore(root, model, split):
+
+def rescore(root, model, split, lm="books"):
     """Run mode 5 without scoring or reading reference text. Return the lattice directory."""
     root = Path(root)
     if not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", s) for s in (model, split)):
         raise ValueError("Expected simple model and split names")
-    old, new = Path("data/lang_lm3"), Path("data/lang_books")
+    if lm not in LMS:
+        raise ValueError("Expected books or dense for rescoring")
+    old, new = Path("data/lang_lm3"), Path(f"data/lang_{lm}")
     base = Path("exp") / model
     source = base / f"decode_lm3_{split}"
-    target = base / f"decode_books_{split}"
+    target = base / f"decode_{lm}_{split}"
 
     # lmrescore.sh only warns on a mismatch. The same integer must denote
     # the same symbol in both LMs and in the graph that produced the lattices.
@@ -64,6 +68,7 @@ def main():
     parser.add_argument("root", type=Path, help="Kaldi working directory, e.g. .cache/kaldi/en")
     parser.add_argument("model")
     parser.add_argument("split")
+    parser.add_argument("--lm", choices=LMS, default="books")
     print(rescore(**vars(parser.parse_args())))
 
 
