@@ -2,22 +2,24 @@
 
 **让大模型看失败记录、改策略代码。关掉大模型后，留下的程序能做到什么程度？**
 
-从 Jiayi Weng 的[《Beating Neural Nets with Code》](https://trinkle23897.github.io/beating-neural-nets/#zh-hl)和[《Learning Beyond Gradients》](https://trinkle23897.github.io/learning-beyond-gradients/)出发，逐个复刻启发式学习（Heuristic Learning，HL）实验。编程智能体在开发时根据反馈修改程序。评测时固定代码，每局独立运行，策略无需模型调用。
+从 Jiayi Weng 的[《Beating Neural Nets with Code》](https://trinkle23897.github.io/beating-neural-nets/#zh-hl)和[《Learning Beyond Gradients》](https://trinkle23897.github.io/learning-beyond-gradients/)出发，逐个复刻启发式学习（Heuristic Learning，HL）实验。编程智能体在开发时根据反馈修改程序。评测时固定代码，每局独立运行，策略无需调用大语言模型。
 
 ## 普通话与英语 · 离线语音识别
 
-手写代码从训练语音和文字估计参数，全程不用神经网络。新版加入普通话声调、同音字候选、英语弱读和相邻词重排。下表是固定参数后新取的 200 句，错误率越低越好。
+使用传统 Kaldi GMM-HMM 和手写规则，按开发集错误迭代声调建模、分词、语言模型重排和多路候选融合，全程不用神经网络。下表按每条录音独立处理，字错率和词错率越低越好。
 
-| 公开分区抽样 | 原 wide | 新版 | 减少的错误 |
+| 公开分区抽样 | [上一版](experiments/asr/CLASSIC.md) | Kaldi SAT | 组合方案 |
 | --- | ---: | ---: | ---: |
-| AISHELL-1 普通话 100 句 · 字错率 | 57.48% | **50.95%** | 96 字 |
-| LibriSpeech test-clean 英文 100 句 · 词错率 | 61.19% | **57.45%** | 72 词 |
+| AISHELL-1 普通话 200 句 · CER | 48.52% | 34.35% | **31.88%** |
+| LibriSpeech test-clean 英文 200 句 · WER | 52.55% | 31.72% | **22.93%** |
 
-再用 LibriSpeech 官方三元语言模型和单句特征适配，第二批英文词错率从 57.45% 降到 **54.81%**。两批各 100 句合计为 **52.55%**。普通话单句适配两批合计仅少错 1 字。[传统 ASR 压缩与适配对照](experiments/asr/CLASSIC.md)
+另外各取 40 句新录音，普通话 CER **28.98%**，英文 WER **22.84%**。在原有 400 句中，如果同一人的多条录音共享声学统计，两项分别为 21.46% 和 22.10%。组合方案主要推理文件合计 885.32 MiB，运行库另计。
+
+[传统 ASR 复现与 WAV 演示](experiments/asr/KALDI.md) · [新样本逐句结果](experiments/asr/kaldi-check.csv) · [压缩与适配对照](experiments/asr/CLASSIC.md)
 
 [听写实验与复现](experiments/asr/DICTATION.md) · [逐句记录](experiments/asr/dictation-fresh.csv) · [便携版](experiments/asr/POCKET.md) · [口令在线学习](experiments/asr/COMMANDS.md)
 
-完整版的两种语言参数共 581,917 字节，连续听写仍有大量错误。个人词汇纠正可按需开启，跨说话人的收益还不稳定。另有便携版，压缩程序 6,890 字节，另需 NumPy 和语音包。
+早期轻量听写版的两种语言参数共 581,917 字节，连续听写仍有大量错误。个人词汇纠正可按需开启，跨说话人的收益还不稳定。另有便携版，压缩程序 6,890 字节，另需 NumPy 和语音包。
 
 想亲自教一个口令，安装下方依赖后运行 `.venv/bin/python -m experiments.asr.serve`，再打开[本机声音词典](http://127.0.0.1:8765/)。[短词实验](experiments/asr/) 支持录音、导入文件和即时纠正，与连续语音分开计分。
 
