@@ -4,7 +4,13 @@
 
 从 Jiayi Weng 的[《Beating Neural Nets with Code》](https://trinkle23897.github.io/beating-neural-nets/#zh-hl)和[《Learning Beyond Gradients》](https://trinkle23897.github.io/learning-beyond-gradients/)出发，逐个复刻启发式学习（Heuristic Learning，HL）实验。编程智能体在开发时根据反馈修改程序。评测时固定代码，每局独立运行，策略无需模型调用。
 
-## 先看一局
+## 打砖块 · 31 局全部 864 分
+
+自写 [Planner](hl/planner.py) 在原文的 31 个开局逐局追平参考策略。只看灰度图和本局历史，规划最后一次能赶上球的移动。开发时发现最后两块砖会让球反复绕行，连续 1,200 步没有清砖才扩大击球偏移，卡在 856 分的开局因此打满。[查看单项对照实验](experiments/breakout/#最后两处失分)
+
+本地打开 [31 局交互对照](demos/breakout.html)，点击任意一列查看各版的分数、决策次数和原始帧数。也可以直接查看 [GitHub 逐局记录](experiments/breakout/article.csv)。[逐步核对](experiments/breakout/trajectories.py)发现 Planner 在这 31 局中只有四条不同轨迹，且都在开发开局出现过。
+
+## 机械臂与倒立摆回放
 
 在本地打开 [demos/index.html](demos/index.html)，无需安装依赖。可切换双关节机械臂和倒立摆，选择种子、暂停、调速或拖到任意一步。回放读取[实测轨迹](demos/traces.js)，可用 `python -m demos.export` 重新生成。
 
@@ -16,12 +22,12 @@
 
 | 任务 | 根据反馈做了什么 | 评测结果 |
 | --- | --- | --- |
-| [Atari 打砖块](experiments/breakout/) | 追球 → 预判墙面反弹 → 根据剩余时间微调 | 31 种开局均分 **35.35 → 405.39 → 424.13**，原版 864 |
+| [Atari 打砖块](experiments/breakout/) | 估算离墙速度和板宽，规划可达落点 | 31 局均分 **35.35 → 405.39 → 424.13 → 570.94 → 837.68 → 864** |
 | [倒立摆](experiments/pendulum/) | 发现杆几乎竖直时车还在漂移，加入位置和速度反馈 | EnvPool 256 局均分 **214.07 → 1,000**，全部追平原版 |
 | [双关节机械臂](experiments/reacher/) | 从朝目标施力改成规划两关节的角度与制动时机 | EnvPool 256 局均分 **−6.0612 → −3.4829**，原版 −3.2896，越高越好 |
 | [CIFAR-100 图片分类](experiments/cifar/) | 从颜色分块出发，加入轮廓、颜色分布和纹理，使用岭回归 | 开发集 Top-1 **11.44% → 31.86%**。最终版独立测试 **33.33%**，原文 1.62 MB 版本为 72.07% |
 
-控制任务按相同开局逐局比较，包含提前失败的回合。默认快速实验使用 Gymnasium。它与 EnvPool 的伪随机初态不同，表中后两项控制任务使用[同一 EnvPool 初态下的三方对照](experiments/mujoco/aligned.csv)。打砖块多组开局的得分呈周期性，不能把 31 局看作 31 种独立挑战。
+控制任务按相同开局逐局比较，包含提前失败的回合。默认快速实验使用 Gymnasium。它与 EnvPool 的伪随机初态不同，表中后两项控制任务使用[同一 EnvPool 初态下的三方对照](experiments/mujoco/aligned.csv)。
 
 ## 复跑与核验
 
@@ -46,11 +52,18 @@ uv sync --locked
 .venv/bin/python -m hl.trace breakout chase --index 0
 ```
 
-加 `--split article` 使用原文种子范围。需要对照上游策略时，安装可选依赖再运行。
+加 `--split article` 使用原文种子范围。以下命令运行自写策略并检查 31 局是否全部自然结束且达到 864 分。
+
+```sh
+.venv/bin/python -m hl breakout --split article --policies planner --jobs 4
+.venv/bin/python experiments/breakout/verify.py runs/breakout-article.csv --policy planner
+```
+
+需要对照上游策略时，安装可选依赖再运行。
 
 ```sh
 uv sync --locked --extra reference
-.venv/bin/python -m hl breakout --split article --policies chase landing precision reference --jobs 4
+.venv/bin/python -m hl breakout --split article --policies chase landing precision edge narrow planner reference --jobs 4
 .venv/bin/python -m experiments.mujoco.aligned > runs/aligned.csv
 ```
 
