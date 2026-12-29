@@ -11,6 +11,8 @@ def article_starts() -> tuple[Start, ...]:
 
 
 def make_env(start: Start) -> gym.Env:
+    if start.noops:
+        raise ValueError("Pendulum starts do not include an opening wait")
     return gym.make("InvertedPendulum-v5")
 
 

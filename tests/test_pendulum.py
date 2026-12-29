@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from hl import pendulum
 from hl.core import Start, evaluate
@@ -28,3 +29,8 @@ def test_balance_stays_near_center_for_the_full_horizon():
     result = evaluate(pendulum.make_env, pendulum.Balance, Start(0), history.append)
     assert result.score == 1000 and result.truncated and not result.terminated
     assert max(abs(t.observation[0]) for t in history) < 0.05
+
+
+def test_rejects_an_atari_opening_wait():
+    with pytest.raises(ValueError, match="wait"):
+        pendulum.make_env(Start(0, 4))
