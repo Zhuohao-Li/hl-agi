@@ -130,3 +130,33 @@ def test_cli_prints_only_transcript(monkeypatch, capfd):
     monkeypatch.setattr(sys, "argv", ["kaldi_listen", "en", "unused.wav"])
     demo.main()
     assert capfd.readouterr() == ("hello\n", "")
+
+
+@pytest.mark.parametrize(
+    ("lang", "module"), [("zh", demo.kaldi_context), ("en", demo.kaldi_fusion)]
+)
+def test_fixed_hl_pipeline_reads_only_its_own_lattices(tmp_path, monkeypatch, lang, module):
+    source = tmp_path / lang
+    _recipe(source, "lm3")
+    (source / "exp/sat/graph_words").mkdir()
+    (source / "data/lang_words").mkdir()
+    (tmp_path / "voxforge").mkdir()
+    calls = []
+    monkeypatch.setattr(demo.kaldi_recipe, "features", lambda *a: calls.append("mfcc"))
+    monkeypatch.setattr(demo.kaldi_decode, "decode", lambda r, m, g, s, sat: calls.append(g))
+    monkeypatch.setattr(demo.kaldi_rescore, "rescore", lambda r, m, s, lm: calls.append(lm))
+    monkeypatch.setattr(demo.kaldi_vox, "decode", lambda *a: calls.append("vox"))
+
+    def predict(root, split):
+        assert not (root / "data/listen/text").exists()
+        assert split == "listen"
+        if lang == "en":
+            assert (root.parent / "voxforge").resolve() == tmp_path / "voxforge"
+        return {demo._UTT: ["ok"]}
+
+    monkeypatch.setattr(module, "predict", predict)
+    wav = _wav(tmp_path / "demo.wav")
+    assert demo.transcribe(lang, wav, base=tmp_path, lm="hl") == "ok"
+    assert calls == ["mfcc", "lm3"] + (["dense", "words"] if lang == "zh" else ["books", "vox"])
+    with pytest.raises(ValueError, match="fixed"):
+        demo.transcribe(lang, wav, lm="hl", wip=1)

@@ -9,11 +9,20 @@ import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from . import kaldi_decode, kaldi_mbr, kaldi_recipe, kaldi_rescore, kaldi_score
+from . import (
+    kaldi_context,
+    kaldi_decode,
+    kaldi_fusion,
+    kaldi_mbr,
+    kaldi_recipe,
+    kaldi_rescore,
+    kaldi_score,
+    kaldi_vox,
+)
 from .kaldi_setup import BASE
 
 _UTT = "speaker-000001"
-_MODES = {"en": ("lm3", "books", "direct"), "zh": ("lm3", "words", "dense", "direct")}
+_MODES = {"en": ("lm3", "books", "direct", "hl"), "zh": ("lm3", "words", "dense", "direct", "hl")}
 
 
 def _validate(wav):
@@ -58,31 +67,56 @@ def _stage(work, source, wav, lm):
     return graph, work / graphdir / "words.txt"
 
 
+def _heuristic(work, source, lang, wav):
+    lm = "dense" if lang == "zh" else "books"
+    _stage(work, source, wav, lm)
+    kaldi_recipe.features(work, lang, "listen", 1)
+    kaldi_decode.decode(work, "sat", "lm3", "listen", sat=True)
+    kaldi_rescore.rescore(work, "sat", "listen", lm=lm)
+    if lang == "zh":
+        for path in ("exp/sat/graph_words", "data/lang_words"):
+            (work / path).symlink_to((source / path).resolve(strict=True))
+        kaldi_decode.decode(work, "sat", "words", "listen", sat=True)
+        return kaldi_context.predict(work, "listen")
+    # The VoxForge decoder finds the checked cache next to its recipe root.
+    # Keep the transient decode directory private, even for concurrent requests.
+    (work.parent / "voxforge").symlink_to((source.parent / "voxforge").resolve(strict=True))
+    kaldi_vox.decode(work, "listen")
+    return kaldi_fusion.predict(work, "listen")
+
+
 def transcribe(lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, temperature=1):
     """Decode WAV without creating a transcript or a decode directory in the trained recipe."""
     if lm not in _MODES.get(lang, ()):
         raise ValueError(
-            "Use lm3 or direct for either language, books for English or words/dense for Mandarin"
+            "Use hl, lm3 or direct for either language, books for English or words/dense for Mandarin"
         )
     if not all(map(math.isfinite, (lmwt, wip, temperature))) or lmwt <= 0 or temperature <= 0:
         raise ValueError("Expected positive finite lmwt and temperature, and finite wip")
     if not mbr and temperature != 1:
         raise ValueError("--temperature requires --mbr")
+    if lm == "hl" and (mbr or lmwt != 12 or wip != 0):
+        raise ValueError("The hl pipeline uses fixed decoder settings")
     wav = Path(wav).resolve(strict=True)
     _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
-        work = Path(temp)
-        graph, word_table = _stage(work, Path(base) / lang, wav, lm)
-        kaldi_recipe.features(work, lang, "listen", 1)
-        hyp = kaldi_decode.decode(work, "sat", graph, "listen", sat=True, lmwt=lmwt, wip=wip)
-        directory = hyp.parent
-        if lm in kaldi_rescore.LMS:
-            directory = kaldi_rescore.rescore(work, "sat", "listen", lm=lm)
-            if not mbr:
-                hyp = kaldi_decode.decode(work, "sat", lm, "listen", reuse=True, lmwt=lmwt, wip=wip)
-        if mbr:
-            hyp = kaldi_mbr.decode(directory, lmwt=lmwt, wip=wip, temperature=temperature)
-        rows = kaldi_score.transcripts(word_table, hyp)
+        work = Path(temp) / lang
+        if lm == "hl":
+            rows = _heuristic(work, Path(base) / lang, lang, wav)
+        else:
+            graph, word_table = _stage(work, Path(base) / lang, wav, lm)
+            kaldi_recipe.features(work, lang, "listen", 1)
+            hyp = kaldi_decode.decode(work, "sat", graph, "listen", sat=True, lmwt=lmwt, wip=wip)
+            directory = hyp.parent
+            if lm in kaldi_rescore.LMS:
+                directory = kaldi_rescore.rescore(work, "sat", "listen", lm=lm)
+                if not mbr:
+                    hyp = kaldi_decode.decode(
+                        work, "sat", lm, "listen", reuse=True, lmwt=lmwt, wip=wip
+                    )
+            if mbr:
+                hyp = kaldi_mbr.decode(directory, lmwt=lmwt, wip=wip, temperature=temperature)
+            rows = kaldi_score.transcripts(word_table, hyp)
         if set(rows) != {_UTT}:
             raise ValueError("Expected exactly one listen hypothesis")
         return ("" if lang == "zh" else " ").join(rows[_UTT])
@@ -93,7 +127,9 @@ def main():
     parser.add_argument("lang", choices=("zh", "en"))
     parser.add_argument("wav", type=Path)
     parser.add_argument("--base", type=Path, default=BASE)
-    parser.add_argument("--lm", choices=("lm3", "books", "direct", "words", "dense"), default="lm3")
+    parser.add_argument(
+        "--lm", choices=("lm3", "books", "direct", "words", "dense", "hl"), default="lm3"
+    )
     parser.add_argument("--lmwt", type=float, default=12, help="Inverse acoustic scale")
     parser.add_argument("--wip", type=float, default=0, help="Word insertion penalty")
     parser.add_argument("--mbr", action="store_true", help="Minimum Bayes risk decoding")
