@@ -40,3 +40,31 @@ def options(blob, lm, spellings, *, scale=8.0, limit=5):
                         variants.append(((ch,), scale * diff))
                 alternatives[(original,)] = variants
     return alternatives
+
+
+def tone_index(blob, readings):
+    """One numeric tone per training character, in the spelling table order."""
+    chars = zlib.decompress(blob).decode().replace(" ", "")
+    return zlib.compress(bytes(int(readings[ch][-1]) for ch in chars), 9)
+
+
+def expand(model, lm, blob, index, limit=5):
+    """Give competing spellings their own tone before acoustic search."""
+    import numpy as np
+
+    lang, params, labels, words, costs = model
+    if lang != "zh":
+        raise ValueError("Expected Mandarin")
+    chars = zlib.decompress(blob).decode().replace(" ", "")
+    tones = dict(zip(chars, zlib.decompress(index), strict=True))
+    spellings = [tuple(label.split()) for label in labels]
+    choices = options(blob, lm, spellings, limit=limit)
+    names, paths, penalty = list(labels), list(words), list(costs)
+    extra = []
+    for i, phrase in enumerate(spellings):
+        for (ch,), change in choices.get(phrase, [])[1:]:
+            names.append(ch)
+            paths.append(words[i])
+            penalty.append(costs[i] + change)
+            extra.append(tones[ch])
+    return (lang, params, names, paths, np.array(penalty)), extra
