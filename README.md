@@ -13,6 +13,8 @@
 | AISHELL-1 普通话 100 句 · 字错率 | 57.48% | **50.95%** | 96 字 |
 | LibriSpeech test-clean 英文 100 句 · 词错率 | 61.19% | **57.45%** | 72 词 |
 
+再用 LibriSpeech 官方三元语言模型和单句特征适配，第二批英文词错率从 57.45% 降到 **54.81%**。两批各 100 句合计为 **52.55%**。普通话单句适配两批合计仅少错 1 字。[传统 ASR 压缩与适配对照](experiments/asr/CLASSIC.md)
+
 [听写实验与复现](experiments/asr/DICTATION.md) · [逐句记录](experiments/asr/dictation-fresh.csv) · [便携版](experiments/asr/POCKET.md) · [口令在线学习](experiments/asr/COMMANDS.md)
 
 完整版的两种语言参数共 581,917 字节，连续听写仍有大量错误。个人词汇纠正可按需开启，跨说话人的收益还不稳定。另有便携版，压缩程序 6,890 字节，另需 NumPy 和语音包。
