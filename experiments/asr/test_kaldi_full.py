@@ -1,8 +1,11 @@
 """Exercise the streaming filter and exact LM replacement on tiny synthetic files."""
 
 import gzip
+import math
 import shutil
+import subprocess
 from hashlib import file_digest
+from pathlib import Path
 
 import pytest
 
@@ -79,7 +82,7 @@ def test_stream_maps_words_and_preserves_lower_order_backoffs(recipe, monkeypatc
             kaldi_full.CHECKSUMS, archive.name, file_digest(stream, "md5").hexdigest()
         )
     target = kaldi_full.build(recipe, archive)
-    assert target == recipe / "data/lang_full"
+    assert target == recipe / ("data/lang_fourgram" if order == 4 else "data/lang_full")
     text = (target / "G.carpa").read_text()
     assert (target / "words.txt").read_text() == WORDS
     assert "ngram 1=4" in text and "ngram 2=3" in text and "ngram 3=2" in text
@@ -94,6 +97,35 @@ def test_reject_invalid_local_archive(recipe):
     archive.write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="checksum"):
         kaldi_full.build(recipe, archive)
+    with pytest.raises(ValueError, match="4-gram"):
+        kaldi_full.build(recipe, recipe / "3-gram.arpa.gz", fourgram=True)
+
+
+def test_native_fourgram_changes_the_final_transition(recipe, monkeypatch):
+    tools = Path(__file__).resolve().parents[2] / ".cache/kaldi/env/bin"
+    decoder = tools / "lattice-lmrescore-const-arpa"
+    if not (decoder.is_file() and shutil.which("c++")):
+        pytest.skip("Native check needs the local Kaldi installation and a C++17 compiler")
+    archive = recipe / "4-gram.arpa.gz"
+    archive.write_bytes(gzip.compress(ARPA.encode()))
+    with archive.open("rb") as stream:
+        monkeypatch.setitem(
+            kaldi_full.CHECKSUMS, archive.name, file_digest(stream, "md5").hexdigest()
+        )
+    monkeypatch.setattr(kaldi_full, "FOURGRAM", archive)
+    (recipe / "path.sh").write_text(f'export PATH="{tools}:$PATH"\n')
+    model = kaldi_full.build(recipe, fourgram=True) / "G.carpa"
+    result = subprocess.run(
+        [decoder, "ark:-", model, "ark,t:-"],
+        input="catcat \n0 1 2 0,0,1\n1 2 2 0,0,2\n2 0,0,\n\n",
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE,
+    )
+    # The model ends <s> CAT CAT with log10 P(</s>)=-0.3. Its trigram
+    # fallback would give a different cost, so a dropped order fails here.
+    final = result.stdout.strip().splitlines()[-1].split()[-1]
+    assert float(final.split(",")[0]) == pytest.approx(0.3 * math.log(10), abs=1e-5)
 
 
 def test_rescore_from_direct_without_references(recipe):
@@ -112,6 +144,10 @@ def test_rescore_from_direct_without_references(recipe):
     assert (target / "num_jobs").read_text().strip() == "2"
     for i in (1, 2):
         assert gzip.decompress((target / f"lat.{i}.gz").read_bytes()) == f"utt{i} full\n".encode()
+    shutil.copytree(lm, recipe / "data/lang_fourgram")
+    kaldi_full.main(["--root", str(recipe), "--split", "dev", "--fourgram"])
+    assert (recipe / "exp/sat/decode_fourgram_dev/lat.2.gz").exists()
+    assert (target / "lat.2.gz").exists()
     (lm / "words.txt").write_text("changed 1\n")
     with pytest.raises(ValueError, match="word IDs"):
         kaldi_full.rescore(recipe, "dev")

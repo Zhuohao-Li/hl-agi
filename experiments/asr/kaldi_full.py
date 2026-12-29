@@ -1,7 +1,8 @@
 """Rescore direct Kaldi lattices with ConstArpa, without an extra pruning beam.
 
-The default LM is the OpenSLR 11 trigram pruned at 1e-7. Use --archive to
-compile a local full trigram or four-gram from https://www.openslr.org/11/.
+The default LM is the OpenSLR 11 trigram pruned at 1e-7. For a separate
+four-gram, first run python -m experiments.asr.kaldi_full_download, then
+specify --fourgram both when building and when rescoring.
 """
 
 import argparse
@@ -13,6 +14,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import kaldi_books, kaldi_large
+from .speech import CACHE
+
+FOURGRAM = CACHE / "full_lm/4-gram.arpa.gz"
 
 # Source checksums published at https://www.openslr.org/resources/11/checksum.md5
 CHECKSUMS = {
@@ -49,9 +53,15 @@ def _filter(archive, words, output):
     )
 
 
-def build(root=kaldi_books.ROOT, archive=None) -> Path:
-    """Create data/lang_full with the original word table and verified LM provenance."""
+def build(root=kaldi_books.ROOT, archive=None, *, fourgram=False) -> Path:
+    """Compile with the original word IDs, keeping trigrams and four-grams apart."""
     root = Path(root).resolve()
+    if fourgram:
+        archive = FOURGRAM if archive is None else Path(archive)
+        if archive.name != FOURGRAM.name:
+            raise ValueError("Expected 4-gram.arpa.gz with --fourgram")
+        if not archive.is_file():
+            raise FileNotFoundError("Run python -m experiments.asr.kaldi_full_download first")
     archive = kaldi_large.prepare() if archive is None else Path(archive).resolve()
     with archive.open("rb") as stream:
         digest = file_digest(stream, "md5").hexdigest()
@@ -62,11 +72,11 @@ def build(root=kaldi_books.ROOT, archive=None) -> Path:
     ids = dict(row.split() for row in words.read_text(encoding="utf-8").splitlines())
     if any(key not in ids for key in ("<s>", "</s>", "<unk>")):
         raise ValueError("Missing sentence or unknown word IDs")
-    target = root / "data/lang_full"
+    target = root / ("data/lang_fourgram" if archive.name == FOURGRAM.name else "data/lang_full")
     if not target.exists():
         shutil.copytree(base, target)
     if words.read_bytes() != (target / "words.txt").read_bytes():
-        raise ValueError("Incompatible lang_full word IDs")
+        raise ValueError(f"Incompatible {target.name} word IDs")
     with TemporaryDirectory(dir=target) as tmp:
         arpa, model = Path(tmp) / "restricted.arpa", Path(tmp) / "G.carpa"
         _filter(archive, words, arpa)
@@ -96,14 +106,15 @@ gzip -dc "$1" |
 """
 
 
-def rescore(root, split, old_lang="books") -> Path:
+def rescore(root, split, old_lang="books", *, fourgram=False) -> Path:
     """Reweight every direct shard without accessing references or acoustic features."""
     if not all(re.fullmatch("[A-Za-z0-9_]+", part) for part in (split, old_lang)):
         raise ValueError("Expected simple split and old language model names")
     root = Path(root).resolve()
     base = root / "exp/sat"
-    source, target = base / f"decode_direct_{split}", base / f"decode_full_{split}"
-    old, new = root / f"data/lang_{old_lang}", root / "data/lang_full"
+    name = "fourgram" if fourgram else "full"
+    source, target = base / f"decode_direct_{split}", base / f"decode_{name}_{split}"
+    old, new = root / f"data/lang_{old_lang}", root / f"data/lang_{name}"
     words = (base / "graph_direct/words.txt").read_bytes()
     if not words or any((folder / "words.txt").read_bytes() != words for folder in (old, new)):
         raise ValueError("Incompatible word IDs between direct graph and language models")
@@ -130,12 +141,13 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--archive", type=Path, help="Local OpenSLR 11 .arpa.gz for building")
     mode.add_argument("--split", help="Rescore existing direct lattices. Omit to build the LM.")
+    parser.add_argument("--fourgram", action="store_true", help="Use the separate four-gram model")
     parser.add_argument("--old-lang", default="books", help="Original direct graph LM suffix")
     args = parser.parse_args(argv)
     if args.split is None:
-        print(build(args.root, args.archive))
+        print(build(args.root, args.archive, fourgram=args.fourgram))
     else:
-        print(rescore(args.root, args.split, args.old_lang))
+        print(rescore(args.root, args.split, args.old_lang, fourgram=args.fourgram))
 
 
 if __name__ == "__main__":
