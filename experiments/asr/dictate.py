@@ -24,14 +24,21 @@ def prepare(lang):
 class Dictation:
     """Keep the acoustic model fixed. A caller can supply a private recent history."""
 
-    def __init__(self, lang, directory=CACHE):
+    def __init__(self, lang, directory=CACHE, *, voice=None, arpa=False):
         if lang not in ("zh", "en"):
             raise ValueError("Expected zh or en")
         self.lang = lang
-        self.voice = listen.load((directory / f"{lang}-wide.hlc").read_bytes())
+        self.voice = listen.load((voice or directory / f"{lang}-wide.hlc").read_bytes())
         self.lm = ngram.Ngram.load((directory / f"{lang}.ng").read_bytes())
         if self.voice[0] != lang or self.lm.lang != lang:
             raise ValueError("Wrong language in speech files")
+        if arpa:
+            if lang != "en":
+                raise ValueError("LibriSpeech ARPA requires English")
+            from .arpa import Associations, Combined
+
+            table = Associations((directory / "en.arpa-bonus").read_bytes(), self.voice[2])
+            self.lm = Combined(self.lm, table)
         self.tone = None
         self.base = self.voice
         if lang == "zh":
@@ -98,15 +105,21 @@ def main():
         "--notes", type=Path, help="A separate private file per speaker and language"
     )
     parser.add_argument("--correct", help="Learn this transcript after printing the prediction")
+    parser.add_argument(
+        "--voice", type=Path, help="Use a compressed derivative of the same wide voice"
+    )
+    parser.add_argument(
+        "--arpa", action="store_true", help="Also rescore with pruned LibriSpeech word associations"
+    )
     args = parser.parse_args()
     if args.prepare:
-        if args.wav or args.notes or args.correct is not None:
+        if args.wav or args.notes or args.correct is not None or args.voice or args.arpa:
             parser.error("--prepare takes only a language")
         prepare(args.lang)
         return
     if not args.wav or (args.correct is not None and not args.notes):
         parser.error("Provide a WAV file and use --notes with --correct")
-    run(Dictation(args.lang), args.wav, args.notes, args.correct)
+    run(Dictation(args.lang, voice=args.voice, arpa=args.arpa), args.wav, args.notes, args.correct)
 
 
 if __name__ == "__main__":
