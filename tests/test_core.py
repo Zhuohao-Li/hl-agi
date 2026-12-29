@@ -60,3 +60,28 @@ def test_invalid_action_closes_environment():
     with pytest.raises(ValueError, match="Invalid action at step 0"):
         evaluate(lambda start: env, lambda: lambda obs, step: 2, env.start)
     assert env.closed
+
+
+def test_history_preserves_values_when_the_policy_reuses_buffers():
+    action = np.zeros(1, dtype=np.float32)
+
+    def choose(obs, step):
+        obs[:] = 42  # A policy may normalize observations in place.
+        action[0] = step
+        return action
+
+    class Mutable(gym.Env):
+        action_space = gym.spaces.Box(0, 1, shape=(1,), dtype=np.float32)
+
+        def reset(self, *, seed):
+            return np.array([5]), {}
+
+        def step(self, action):
+            end = action.item() == 1
+            action[:] = -1
+            return np.array([6]), 0, end, False, {}
+
+    history = []
+    evaluate(lambda start: Mutable(), lambda: choose, Start(0), history.append)
+    assert [t.observation.item() for t in history] == [5, 6]
+    assert [t.action.item() for t in history] == [0, 1]

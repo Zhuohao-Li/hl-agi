@@ -50,14 +50,16 @@ def evaluate(
         total = float(info.get("opening_reward", 0.0))
         step = 0
         while True:
+            previous = obs.copy() if feedback is not None else None
             action = policy(obs, step)
             if not env.action_space.contains(action):
                 raise ValueError(f"Invalid action at step {step}: {action!r}")
-            previous = obs.copy() if feedback else None
+            if feedback is not None:
+                recorded = action.copy() if isinstance(action, np.ndarray) else action
             obs, reward, terminated, truncated, info = env.step(action)
             total += float(reward)
-            if feedback:
-                feedback(Transition(step, previous, action, float(reward), info.get("lives")))
+            if feedback is not None:
+                feedback(Transition(step, previous, recorded, float(reward), info.get("lives")))
             step += 1
             if terminated or truncated:
                 return Episode(
