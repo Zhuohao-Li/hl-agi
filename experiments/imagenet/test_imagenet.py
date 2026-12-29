@@ -1,3 +1,4 @@
+import csv
 import gzip
 import io
 import unittest
@@ -42,3 +43,38 @@ class ImageNetTest(unittest.TestCase):
                 path.write_bytes(gzip.compress((header + row).encode()))
                 with self.assertRaisesRegex(ValueError, reason):
                     verify.read_predictions(path)
+
+    def test_pairing_requires_same_images_and_labels(self):
+        old = verify.Prediction("a", "hash", 0, (0, 1, 2, 3, 4))
+        with TemporaryDirectory() as tmp:
+            for after in [
+                [],
+                [old._replace(digest="other")],
+                [old._replace(filename="b")],
+                [old._replace(label=1)],
+            ]:
+                with self.assertRaises(ValueError):
+                    verify.compare([old], after, {0: "n1"}, Path(tmp))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_separate_top1_and_top5_changes(self):
+        first = (0, 1, 2, 3, 4)
+        second = (1, 0, 2, 3, 4)
+        absent = (1, 2, 3, 4, 5)
+
+        def predictions(*rankings):
+            return [verify.Prediction(str(i), "hash", 0, p) for i, p in enumerate(rankings)]
+
+        with TemporaryDirectory() as tmp:
+            before = predictions(first, absent, second, first, absent)
+            after = predictions(second, first, absent, first, absent)
+            overall, classes = verify.compare(before, after, {0: "n1"}, Path(tmp))
+            self.assertEqual(overall[1], verify.Changes(both=1, fixed=1, lost=1, neither=2))
+            self.assertEqual(overall[5], verify.Changes(both=2, fixed=1, lost=1, neither=1))
+            self.assertEqual(classes[0], overall[1])
+            with (Path(tmp) / "changes.csv").open() as stream:
+                changes = [
+                    (r["filename"], r["top1_delta"], r["top5_delta"])
+                    for r in csv.DictReader(stream)
+                ]
+            self.assertEqual(changes, [("0", "-1", "0"), ("1", "1", "1"), ("2", "0", "-1")])
