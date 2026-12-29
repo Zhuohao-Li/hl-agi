@@ -4,6 +4,19 @@
 
 从 Jiayi Weng 的[《Beating Neural Nets with Code》](https://trinkle23897.github.io/beating-neural-nets/#zh-hl)和[《Learning Beyond Gradients》](https://trinkle23897.github.io/learning-beyond-gradients/)出发，逐个复刻启发式学习（Heuristic Learning，HL）实验。编程智能体在开发时根据反馈修改程序。评测时固定代码，每局独立运行，策略无需模型调用。
 
+## 普通话与英语 · 离线语音识别
+
+[单文件解码器](experiments/asr/listen.py) 用 7,382 字节的 Python 和 NumPy 实现语音特征、混合高斯评分和词典搜索。手写算法从标注语音估计参数，全程不用神经网络。轻量版两种语言的参数和词典共 133,540 字节，扩展版共 469,939 字节。
+
+| 公开测试集抽样 | 单高斯基线 | 轻量版 | 扩展版 |
+| --- | ---: | ---: | ---: |
+| AISHELL-1 普通话 100 句 · 字错率 | 89.50% | 60.71% | **54.24%** |
+| LibriSpeech test-clean 英文 100 句 · 词错率 | 92.87% | 70.20% | **61.04%** |
+
+两项都是越低越好。目前仍有大量识别错误。查看[逐句记录](experiments/asr/holdout.csv)、[对照 Hy ASR 3.0 与复现步骤](experiments/asr/SPEECH.md)。连续语音的个人纠错功能还在实验中，在这批录音上表现略有退步。
+
+想亲自教一个口令，安装下方依赖后运行 `.venv/bin/python -m experiments.asr.serve`，再打开[本机声音词典](http://127.0.0.1:8765/)。[短词实验](experiments/asr/) 支持录音、导入文件和即时纠正，与连续语音分开计分。
+
 ## 打砖块 · 31 局全部 864 分
 
 自写 [Planner](hl/planner.py) 在原文的 31 个开局逐局追平参考策略。只看灰度图和本局历史，规划最后一次能赶上球的移动。开发时发现最后两块砖会让球反复绕行，连续 1,200 步没有清砖才扩大击球偏移，卡在 856 分的开局因此打满。[查看单项对照实验](experiments/breakout/#最后两处失分)
