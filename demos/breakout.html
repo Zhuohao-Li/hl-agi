@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HL-AGI · 打砖块的 31 个开局</title>
+  <link rel="stylesheet" href="replay.css">
+  <link rel="stylesheet" href="breakout.css">
+  <script defer src="breakout-data.js"></script>
+  <script defer src="breakout.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <span class="brand"><span aria-hidden="true">∿</span> HL-AGI</span>
+    <a href="index.html">机械臂与倒立摆回放 ↗</a>
+  </header>
+  <section class="summary">
+    <div>
+      <h1>打砖块的 31 个开局</h1>
+      <p>六版自写策略按相同开局逐局比较。最后一行是单独运行的 EnvPool 参考策略。</p>
+    </div>
+    <div class="stat"><strong id="wins"></strong><small>Planner 满分局数</small></div>
+  </section>
+  <article>
+    <div class="caption">
+      <h2>每列是一个开局</h2>
+      <span>开局等待帧数 · 点击列查看明细</span>
+      <small>0 <i class="scale-key"></i> 864 分</small>
+    </div>
+    <div class="grid-wrap">
+      <div id="names" aria-hidden="true"></div>
+      <div id="openings" role="group" aria-label="按开局等待帧数选择一局"></div>
+      <div id="averages"></div>
+    </div>
+  </article>
+  <article>
+    <div class="caption">
+      <h2 id="opening" aria-live="polite"></h2>
+      <label>选择开局 <select id="select"></select></label>
+    </div>
+    <table>
+      <thead><tr><th scope="col">策略</th><th scope="col">得分</th><th scope="col">决策次数</th><th scope="col">原始帧数</th></tr></thead>
+      <tbody id="detail"></tbody>
+    </table>
+    <p id="finding"></p>
+  </article>
+  <footer>
+    <span>31 局均独立运行。Planner 的观测、动作和奖励每隔 4 个开局重复。</span>
+    <a href="../experiments/breakout/article.csv">逐局 CSV ↓</a>
+  </footer>
+  <noscript>请启用 JavaScript 查看本地数据。</noscript>
+</main>
+</body>
+</html>
