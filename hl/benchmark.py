@@ -14,6 +14,7 @@ from . import breakout, pendulum, reacher
 from .chase import Chase
 from .core import Episode, Policy, Start, evaluate
 from .landing import Landing
+from .precision import Precision
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,12 @@ TASKS = {
     "breakout": Task(
         breakout.make_env,
         breakout.article_starts,
-        {"chase": Chase, "landing": Landing, "reference": breakout.reference},
+        {
+            "chase": Chase,
+            "landing": Landing,
+            "precision": Precision,
+            "reference": breakout.reference,
+        },
     ),
     "pendulum": Task(
         pendulum.make_env,
