@@ -146,6 +146,18 @@ def test_full_primary_only_and_word_penalty(recipe):
         assert engine.mix(primary="full", weight=1) == {"a": ["red", "blue"]}
 
 
+def test_fourgram_and_trigram_use_separate_lattices_and_vocabularies(recipe):
+    for name, word in [("full", "red"), ("fourgram", "green")]:
+        model = recipe / f"data/lang_{name}"
+        model.mkdir()
+        (model / "words.txt").write_text(f"<eps> 0\n{word} 1\n")
+        _shards(recipe / f"exp/sat/decode_{name}_demo", ["a"], {"a": "0 1 1 0,0,1\n"})
+    with session(recipe, "demo") as engine:
+        assert engine.mix(primary="full", weight=1) == {"a": ["red"]}
+        assert engine.mix(primary="fourgram", weight=1) == {"a": ["green"]}
+        assert engine.mix(primary="full", weight=1) == {"a": ["red"]}
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

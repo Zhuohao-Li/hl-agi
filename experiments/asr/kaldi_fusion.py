@@ -15,6 +15,7 @@ _SYSTEMS = {
     "direct": ("sat", "exp/sat/graph_direct/words.txt", 12, 1),
     "large_direct": ("sat", "data/lang_large/words.txt", 12, 1),
     "full": ("sat", "data/lang_full/words.txt", 12, 1),
+    "fourgram": ("sat", "data/lang_fourgram/words.txt", 12, 1),
     "vox": ("vox", "exp/vox/graph_vox/words.txt", 9, 1),
     "adapt": ("vox", "exp/vox/graph_adapt/words.txt", 9, 1),
 }
@@ -137,8 +138,8 @@ class _Session:
         return self._combine([(sat, 0.4), (vox, 0.6)], 0)
 
     def mix(self, *, primary="large_direct", weight=0.5, penalty=-1.5):
-        if primary not in ("large_direct", "full", "direct"):
-            raise ValueError("Expected large_direct, full or direct")
+        if primary not in ("large_direct", "full", "fourgram", "direct"):
+            raise ValueError("Expected large_direct, full, fourgram or direct")
         if not 0 <= weight <= 1 or not math.isfinite(penalty):
             raise ValueError("Expected a weight in [0, 1] and a finite insertion penalty")
         secondary = (1 - weight) / 2
