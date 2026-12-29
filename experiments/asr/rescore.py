@@ -25,9 +25,9 @@ def rescore(arcs, silence, spellings, lm, *, weight, beam=8, alternatives=None):
     # Retain one history per final token. Optional silence preserves history.
     history = [[(0.0, None, ())]]
     for t, pause in enumerate(silence):
-        best = {last: (cost + pause, prefix) for cost, last, prefix in history[t]}
+        best = {last: (cost + float(pause), prefix) for cost, last, prefix in history[t]}
         for k, raw_id in enumerate(ids[t]):
-            arc = local[t][k]
+            arc = float(local[t][k])
             if not isfinite(arc):
                 continue
             word = int(raw_id)

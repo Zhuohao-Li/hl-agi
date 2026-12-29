@@ -36,3 +36,10 @@ def test_homophone_backoff_and_invalid_arc():
     assert rescore(*args, weight=1, alternatives=options) == ["上", "海"]
     with pytest.raises(ValueError):
         rescore(([[1]], [[0]], [[1]]), [2], [("上",)], Pairs(), weight=1)
+
+
+def test_silence_accumulates_in_double_precision():
+    # The second silence cost is only half a float32 ULP at 16.
+    arcs = ([[-1], [1]], [[-1], [0]], [[np.inf], [2**-21]])
+    silence = np.array([16, 2**-20], dtype=np.float32)
+    assert rescore(arcs, silence, [("yes",)], Pairs(), weight=0) == ["yes"]
