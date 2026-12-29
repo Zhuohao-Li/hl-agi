@@ -4,8 +4,9 @@ import numpy as np
 
 
 def build(model):
-    """Allow a single final /t, d/ or internal schwa to drop in a word.
+    """Allow one final T/D or one internal AH to drop in a word.
 
+    The voice discards stress, so AH only approximates a reduced vowel.
     The middle state of each three-state phone is independent of its
     neighbors. Recover those IDs from the canonical entries for "it",
     "and" and "a" without requiring the training dictionary at runtime.
