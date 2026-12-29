@@ -12,6 +12,10 @@ def color(images: np.ndarray) -> np.ndarray:
 FEATURES = {"color": color}
 
 
-def predict(images: np.ndarray, weights: np.ndarray, variant: str) -> np.ndarray:
+def scores(images: np.ndarray, weights: np.ndarray, variant: str) -> np.ndarray:
     features = FEATURES[variant](images)
-    return (features @ weights[:-1] + weights[-1]).argmax(axis=1)
+    return features @ weights[:-1] + weights[-1]
+
+
+def predict(images: np.ndarray, weights: np.ndarray, variant: str) -> np.ndarray:
+    return scores(images, weights, variant).argmax(axis=1)
