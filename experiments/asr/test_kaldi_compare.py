@@ -34,3 +34,23 @@ def test_frozen_votes_and_no_scores_needed(tmp_path, lang, other, main, monkeypa
     assert systems["direct_vote"]["u"][0] == "direct"
     assert systems["vote"]["u"][0] == main
     assert systems["direct"]["u"][1] == "(12, 0, 0)"
+
+
+@pytest.mark.parametrize(
+    ("split", "solo", "expected"),
+    [("check", False, "check"), ("fresh", True, "fresh"), ("holdout", False, "holdout_spk")],
+)
+def test_split_protocol_and_primary_method(tmp_path, monkeypatch, split, solo, expected):
+    def recognize(root, lang, part, **kwargs):
+        assert part == expected
+        return {"sat": {"u": []}}
+
+    monkeypatch.setattr(kc, "recognize", recognize)
+    for lang, module in (("zh", kc.kaldi_context), ("en", kc.kaldi_fusion)):
+        directory = tmp_path / lang / "data" / expected
+        directory.mkdir(parents=True)
+        (directory / "text").write_text("u a\n")
+        (directory / "id_map.tsv").write_text("u original\n")
+        monkeypatch.setattr(module, "predict", lambda r, p: {"u": ["a"]})
+    rows = list(kc.evaluate(tmp_path, split, isolated=solo))
+    assert len(rows) == 2 and all(row["hl"] == 0 and row["sat"] == 1 for row in rows)

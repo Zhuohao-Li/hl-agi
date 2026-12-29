@@ -5,7 +5,7 @@ import csv
 import sys
 from pathlib import Path
 
-from . import kaldi_decode, kaldi_mbr, kaldi_score
+from . import kaldi_context, kaldi_decode, kaldi_fusion, kaldi_mbr, kaldi_score
 from .kaldi_setup import BASE
 from .kaldi_vote import vote
 
@@ -71,11 +71,13 @@ def recognize(root, lang, split, *, direct=True):
     return result
 
 
-def evaluate(base, split, *, direct=True):
+def evaluate(base, split, *, direct=True, isolated=False):
     for lang in SYSTEMS:
         root = base / lang
-        directory = "dev" if split == "dev" else f"{split}_spk"
+        directory = split if isolated or split in ("dev", "check") else f"{split}_spk"
         systems = recognize(root, lang, directory, direct=direct)
+        method = kaldi_context if lang == "zh" else kaldi_fusion
+        systems["hl"] = method.predict(root, directory)
         rows = {}
         for name, hyps in systems.items():
             scores = kaldi_score.compare(root / "data" / directory, hyps, characters=lang == "zh")
@@ -113,20 +115,25 @@ def sweep(base, *, direct=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("split", choices=("dev", "holdout", "fresh"))
+    parser.add_argument("split", choices=("dev", "holdout", "fresh", "check"))
     parser.add_argument("--base", type=Path, default=BASE)
     parser.add_argument("--sweep", action="store_true", help="Only permitted for dev")
     parser.add_argument(
         "--skip-direct", action="store_true", help="Skip the larger first-pass graphs"
     )
+    parser.add_argument(
+        "--isolated", action="store_true", help="Use separate speaker statistics for each recording"
+    )
     args = parser.parse_args()
+    if args.isolated and args.split == "dev":
+        parser.error("Dev was decoded as one speaker")
     direct = not args.skip_direct
     if args.sweep:
         if args.split != "dev":
             parser.error("Parameter search is limited to dev")
         rows = list(sweep(args.base, direct=direct))
     else:
-        rows = list(evaluate(args.base, args.split, direct=direct))
+        rows = list(evaluate(args.base, args.split, direct=direct, isolated=args.isolated))
     fields = list(dict.fromkeys(k for row in rows for k in row))
     writer = csv.DictWriter(sys.stdout, fields, lineterminator="\n")
     writer.writeheader()
