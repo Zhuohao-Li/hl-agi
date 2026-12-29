@@ -28,6 +28,27 @@ def test_costs_and_normalization():
         frames(np.zeros(50))
 
 
+def test_vocal_tract_warp_is_shared_across_the_utterance():
+    samples = np.random.default_rng(2).normal(size=8000)
+    original = frames(samples)
+    candidates = []
+
+    def costs(x):
+        candidates.append(x)
+        if len(candidates) == 3:
+            # Only this warp has a cheap state in every frame. The state
+            # can change, but the warp should stay fixed.
+            return np.resize([[0, 10], [10, 0]], (len(x), 2))
+        return np.ones((len(x), 2))
+
+    selected = frames(samples, costs)
+    assert len(candidates) == 7
+    np.testing.assert_array_equal(selected, candidates[2])
+    assert not np.array_equal(original, selected)
+    tied = frames(samples, lambda x: np.zeros((len(x), 1)))
+    np.testing.assert_array_equal(tied, original)
+
+
 def test_path_initialization_and_regularization():
     path = state_path(["a", "b"], {"a": (1, 2, 3), "b": (1, 2, 3)})
     assert path.tolist() == [0, 1, 2, 3, 0, 1, 2, 3, 0]

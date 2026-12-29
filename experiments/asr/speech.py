@@ -34,16 +34,18 @@ def edits(reference, hypothesis):
     return row[-1]
 
 
-def _filters():
+def _filters(warp):
     hz = np.fft.rfftfreq(256, 1 / RATE)[:, None]
+    # Stretch low frequencies while keeping DC and the Nyquist frequency fixed.
+    hz += warp * np.minimum(hz, RATE / 2 - hz)
     edges = 700 * np.expm1(np.linspace(np.log1p(60 / 700), np.log1p(3950 / 700), 28))
     sides = (hz - edges[:-1]) / np.diff(edges)
-    mel = np.maximum(0, np.minimum(sides[:, :-1], 1 - sides[:, 1:]))
-    dct = np.cos((np.arange(26)[:, None] + 0.5) * np.arange(1, 13) * np.pi / 26)
-    return mel.astype("f"), dct.astype("f")
+    return np.maximum(0, np.minimum(sides[:, :-1], 1 - sides[:, 1:])).astype("f")
 
 
-MEL, DCT = _filters()
+# Try the unwarped spectrum first so ties need no adjustment.
+MELS = tuple(_filters(step / 20) for step in (0, -1, 1, -2, 2, -3, 3))
+DCT = np.cos((np.arange(26)[:, None] + 0.5) * np.arange(1, 13) * np.pi / 26).astype("f")
 
 
 def _delta(x):
@@ -51,8 +53,24 @@ def _delta(x):
     return (z[3:-1] - z[1:-3] + 2 * (z[4:] - z[:-4])) / 10
 
 
-def frames(samples):
-    """13 coefficients per frame plus first and second temporal derivatives."""
+def _cepstra(power, level, mel):
+    bands = np.log(np.dot(power, mel) + 1e-8)
+    static = np.column_stack((level, np.dot(bands, DCT)))
+    delta = _delta(static)
+    x = np.column_stack((static, delta, _delta(delta)))
+    result = ((x - x.mean(axis=0)) / (x.std(axis=0) + 1e-3)).astype("f")
+    if not np.isfinite(result).all():
+        raise ValueError("Non-finite speech features")
+    return result
+
+
+def frames(samples, emissions=None):
+    """Return 13 coefficients and their first and second temporal derivatives.
+
+    Given a fitted model's emissions, estimate one vocal-tract length warp
+    per utterance by the mean cost of the best state in each frame. The
+    initial fit uses the unwarped spectrum and requires no prior model.
+    """
     if len(samples) < WINDOW:
         raise ValueError("Speech segment is shorter than 25 milliseconds")
     x = np.asarray(samples, np.float32).copy()
@@ -61,15 +79,11 @@ def frames(samples):
     cuts = np.lib.stride_tricks.sliding_window_view(x, WINDOW)[::HOP]
     windowed = cuts * np.hamming(WINDOW).astype("f")
     power = np.abs(np.fft.rfft(windowed, 256)) ** 2
-    bands = np.log(np.dot(power, MEL) + 1e-8)
     level = np.log(np.sum(power, axis=1) + 1e-8)
-    static = np.column_stack((level, np.dot(bands, DCT)))
-    delta = _delta(static)
-    x = np.column_stack((static, delta, _delta(delta)))
-    result = ((x - x.mean(axis=0)) / (x.std(axis=0) + 1e-3)).astype("f")
-    if not np.isfinite(result).all():
-        raise ValueError("Non-finite speech features")
-    return result
+    if emissions is None:
+        return _cepstra(power, level, MELS[0])
+    candidates = (_cepstra(power, level, mel) for mel in MELS)
+    return min(candidates, key=lambda features: emissions(features).min(axis=1).mean())
 
 
 class Emissions:
@@ -104,7 +118,8 @@ class Speech:
         return [self.entries[i][0] for i in ids]
 
     def recognize(self, path):
-        return (" " if self.lang == "en" else "").join(self.predict(frames(read_wav(path))))
+        x = frames(read_wav(path), self.emissions)
+        return (" " if self.lang == "en" else "").join(self.predict(x))
 
     def dump(self):
         # One byte per mean and log variance. Word pronunciations use one
