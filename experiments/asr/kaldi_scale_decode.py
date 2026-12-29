@@ -15,13 +15,38 @@ from . import (
 from .kaldi_setup import BASE
 
 SPLITS = ("dev", "validation", "holdout", "fresh", "check", "blind")
-SYSTEMS = ("seed", "speed", "scale")
+SYSTEMS = ("seed", "speed", "scale", "mmi")
 
 
 def directory(base, system, lang):
     if system not in SYSTEMS or lang not in ("zh", "en"):
         raise ValueError("Unknown acoustic model or language")
     return base / lang if system == "seed" else base / system / lang
+
+
+def mmi_workspace(base, lang):
+    """Decode with SAT transforms and a discriminatively trained final pass."""
+    trained = directory(base, "scale", lang)
+    stamp = (trained / "train.sha256").read_text()
+    for model in ("sat", "mmi"):
+        if not stamp.strip() or (trained / "exp" / model / ".complete").read_text() != stamp:
+            raise ValueError("Mismatch between MMI and SAT training manifests")
+    root = kaldi_refresh.workspace(base, lang, "mmi")
+    for name in ("train.sha256", "exp/mmi/final.mdl"):
+        kaldi_refresh.link(trained / name, root / name)
+    sat = trained / "exp/sat"
+    for name in (
+        "tree",
+        "final.mat",
+        "final.mdl",
+        "final.alimdl",
+        "splice_opts",
+        "cmvn_opts",
+        ".complete",
+        *(p.name for p in sat.glob("graph_*")),
+    ):
+        kaldi_refresh.link(sat / name, root / "exp/sat" / name)
+    return root
 
 
 def keys(file):
@@ -49,7 +74,7 @@ def inputs(source, target):
 def decode(base, system, lang, split, nj):
     if split not in SPLITS or nj < 1:
         raise ValueError("Expected a known evaluation split and a positive job count")
-    root = directory(base, system, lang)
+    root = mmi_workspace(base, lang) if system == "mmi" else directory(base, system, lang)
     seed = base / lang
     data = seed / "data" / split
     jobs = min(nj, len(keys(data / "spk2utt")))
@@ -65,16 +90,19 @@ def decode(base, system, lang, split, nj):
             kaldi_vox.decode(root, split, nj=jobs)
             kaldi_vox_adapt.decode(root, split, nj=jobs)
         else:
+            if (seed / "data/lang_full").is_dir():
+                kaldi_refresh.link(seed / "data/lang_full", root / "data/lang_full")
             # Independent VoxForge passes use the same input features for all systems.
             for name in ("vox", "adapt"):
                 for item in (f"graph_{name}", f"decode_{name}_{split}"):
                     kaldi_refresh.link(seed / "exp/vox" / item, root / "exp/vox" / item)
-    kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=jobs)
+    options = {"mmi": True} if system == "mmi" else {}
+    kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=jobs, **options)
     if lang == "en":
         kaldi_large.rescore(root, split)
     else:
         for graph in ("lm3", "words"):
-            kaldi_decode.decode(root, "sat", graph, split, sat=True, nj=jobs)
+            kaldi_decode.decode(root, "sat", graph, split, sat=True, nj=jobs, **options)
         kaldi_rescore.rescore(root, "sat", split, lm="dense")
 
 

@@ -58,3 +58,34 @@ def test_eval_does_not_fit_or_receive_transcripts(lang, tmp_path, monkeypatch):
 def test_training_data_cannot_be_a_decode_split():
     with pytest.raises(ValueError, match="evaluation"):
         runner.decode(Path("."), "scale", "en", "train", 1)
+
+
+def test_mmi_isolated_workspace(tmp_path, monkeypatch):
+    source, root = (tmp_path / system / "en" for system in ("scale", "mmi"))
+    sat = source / "exp/sat"
+    sat.mkdir(parents=True)
+    (source / "exp/mmi").mkdir()
+    (source / "train.sha256").write_text("new")
+    for file in (
+        "tree",
+        "final.mat",
+        "final.mdl",
+        "final.alimdl",
+        "splice_opts",
+        "cmvn_opts",
+        ".complete",
+    ):
+        (sat / file).write_text("new")
+    (sat / "graph_direct").mkdir()
+    (source / "exp/mmi/.complete").write_text("old")
+    (source / "exp/mmi/final.mdl").write_text("boosted")
+    monkeypatch.setattr(runner.kaldi_refresh, "workspace", lambda *args: root)
+    with pytest.raises(ValueError, match="training manifests"):
+        runner.mmi_workspace(tmp_path, "en")
+    (source / "exp/mmi/.complete").write_text("new")
+    for _ in range(2):
+        assert runner.mmi_workspace(tmp_path, "en") == root
+    assert (root / "exp/sat/graph_direct").resolve() == sat / "graph_direct"
+    assert (root / "exp/mmi/final.mdl").read_text() == "boosted"
+    assert (root / "exp/sat/final.mdl").read_text() == "new"
+    assert not (root / "exp/sat").is_symlink()

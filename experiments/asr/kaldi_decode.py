@@ -22,7 +22,7 @@ gzip -dc "$@" |
 """
 
 
-def decode(root, model, lm, split, *, sat=False, nj=1, lmwt=12, wip=0, reuse=False):
+def decode(root, model, lm, split, *, sat=False, nj=1, lmwt=12, wip=0, reuse=False, mmi=False):
     """Return the path to hyp.txt. With reuse, only the lattices and path.sh are needed."""
     root = Path(root)
     # The recipe expands these identifiers inside shell commands submitted to run.pl.
@@ -30,12 +30,17 @@ def decode(root, model, lm, split, *, sat=False, nj=1, lmwt=12, wip=0, reuse=Fal
         raise ValueError("Expected simple model, language model and split names")
     if nj < 1 or not math.isfinite(lmwt) or lmwt <= 0 or not math.isfinite(wip):
         raise ValueError("Expected positive nj and lmwt and a finite word insertion penalty")
+    if mmi and (not sat or reuse):
+        raise ValueError("A new SAT decode is required to apply the MMI model")
     base = Path("exp") / model
     out = base / f"decode_{lm}_{split}"
     if not reuse:
         script = "steps/decode_fmllr.sh" if sat else "steps/decode.sh"
         options = ["--skip-scoring", "true", "--cmd", "run.pl", "--nj", str(nj)]
         options += ["--beam", "13", "--lattice-beam", "7"]
+        if mmi:
+            # Keep the Gaussian correspondences of the alignment and adaptation models.
+            options += ["--final-model", "exp/mmi/final.mdl"]
         subprocess.run(
             [
                 "bash",

@@ -68,3 +68,20 @@ def test_reject_invalid_settings(tmp_path, invalid):
 def test_reject_unsafe_recipe_paths(tmp_path):
     with pytest.raises(ValueError):
         decode(tmp_path, "../model", "tg", "dev")
+
+
+def test_mmi_only_replaces_final_acoustics(recipe):
+    root, _ = recipe
+    script = root / "steps/decode_fmllr.sh"
+    script.parent.mkdir()
+    script.write_text('#!/bin/bash\necho "$*" > options\n')
+    script.chmod(0o755)
+    args = root, "tri1", "tg", "dev"
+    with pytest.raises(ValueError, match="new SAT"):
+        decode(*args, mmi=True)
+    with pytest.raises(ValueError, match="new SAT"):
+        decode(*args, mmi=True, sat=True, reuse=True)
+    decode(*args, mmi=True, sat=True, nj=2)
+    options = (root / "options").read_text()
+    assert "--final-model exp/mmi/final.mdl" in options
+    assert "--adapt-model" not in options and "--alignment-model" not in options
