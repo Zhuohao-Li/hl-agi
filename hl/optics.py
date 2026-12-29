@@ -25,14 +25,23 @@ def locate(frame: np.ndarray) -> tuple[float, float] | None:
     return float(x / SCALE_X), float(y / SCALE_Y)
 
 
-def paddle_width(frame: np.ndarray, previous: int) -> int:
-    """Use the coverage of both end pixels to resolve the two paddle sizes."""
+def paddle_edges(frame: np.ndarray) -> tuple[int, int] | None:
+    """Estimate both sides of the paddle from the two partially covered pixels."""
     line = frame[PADDLE_ROW, LEFT_EDGE : RIGHT_EDGE + 1].astype(float)
     line[[0, -1]] -= WALL_BLEED
     cols = np.flatnonzero(line > 1)
     if len(cols):
         left = round((cols[0] + LEFT_EDGE + 1 - line[cols[0]] / PADDLE_BRIGHTNESS) / SCALE_X)
         right = round((cols[-1] + LEFT_EDGE + line[cols[-1]] / PADDLE_BRIGHTNESS) / SCALE_X)
+        return left, right
+    return None
+
+
+def paddle_width(frame: np.ndarray, previous: int) -> int:
+    """Update only when both edges are visible and the width is plausible."""
+    edges = paddle_edges(frame)
+    if edges:
+        left, right = edges
         # Near a wall, the paddle can be clipped. Keep the last reliable width.
         if 12 <= left <= 130 and right - left in (12, 16):
             return right - left

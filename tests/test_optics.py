@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from hl.optics import locate, paddle_width
+from hl.optics import locate, paddle_edges, paddle_width
 
 
 def test_centroid_keeps_dim_pixels_without_counting_the_walls():
@@ -31,3 +31,11 @@ def test_unreliable_edges_retain_the_last_measurement():
     assert paddle_width(frame, 12) == 12
     frame[76, 12:40] = 110
     assert paddle_width(frame, 16) == 16
+
+
+def test_partially_covered_paddle_edges():
+    frame = np.zeros((84, 84), dtype=np.uint8)
+    assert paddle_edges(frame) is None
+    frame[76, 20:29] = 110
+    frame[76, [20, 28]] = 55
+    assert paddle_edges(frame) == (39, 54)
