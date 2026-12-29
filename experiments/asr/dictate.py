@@ -24,10 +24,11 @@ def prepare(lang):
 class Dictation:
     """Keep the acoustic model fixed. A caller can supply a private recent history."""
 
-    def __init__(self, lang, directory=CACHE, *, voice=None, arpa=False):
+    def __init__(self, lang, directory=CACHE, *, voice=None, arpa=False, adapt=False):
         if lang not in ("zh", "en"):
             raise ValueError("Expected zh or en")
         self.lang = lang
+        self.adapt = adapt
         self.voice = listen.load((voice or directory / f"{lang}-wide.hlc").read_bytes())
         self.lm = ngram.Ngram.load((directory / f"{lang}.ng").read_bytes())
         if self.voice[0] != lang or self.lm.lang != lang:
@@ -35,9 +36,13 @@ class Dictation:
         if arpa:
             if lang != "en":
                 raise ValueError("LibriSpeech ARPA requires English")
-            from .arpa import Associations, Combined
+            from .arpa import Associations, Combined, source
 
-            table = Associations((directory / "en.arpa-bonus").read_bytes(), self.voice[2])
+            if arpa == "source":
+                table = source(self.voice[2])
+            else:
+                path = directory / "en.arpa-bonus" if arpa is True else Path(arpa)
+                table = Associations(path.read_bytes(), self.voice[2])
             self.lm = Combined(self.lm, table)
         self.tone = None
         self.base = self.voice
@@ -65,7 +70,12 @@ class Dictation:
         return words, prices, [tuple(label.split()) for label in labels]
 
     def observe(self, samples):
-        cost = robust_costs.costs(self.voice, samples)
+        if self.adapt:
+            from .feature_adapt import estimate
+
+            cost, _ = estimate(self.voice, samples)
+        else:
+            cost = robust_costs.costs(self.voice, samples)
         return self.tone.transform(cost, samples)[0] if self.tone else cost
 
     def decode(self, cost, notes=None):
@@ -109,17 +119,43 @@ def main():
         "--voice", type=Path, help="Use a compressed derivative of the same wide voice"
     )
     parser.add_argument(
+        "--adapt", action="store_true", help="Estimate a feature transform from a first pass"
+    )
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument(
+        "--arpa-source",
+        dest="arpa",
+        action="store_const",
+        const="source",
+        help="Score from the original SLR11 three-gram",
+    )
+    options.add_argument(
+        "--arpa-table", dest="arpa", type=Path, help="Custom compact association file"
+    )
+    options.add_argument(
         "--arpa", action="store_true", help="Also rescore with pruned LibriSpeech word associations"
     )
     args = parser.parse_args()
     if args.prepare:
-        if args.wav or args.notes or args.correct is not None or args.voice or args.arpa:
+        if (
+            args.wav
+            or args.notes
+            or args.correct is not None
+            or args.voice
+            or args.arpa
+            or args.adapt
+        ):
             parser.error("--prepare takes only a language")
         prepare(args.lang)
         return
     if not args.wav or (args.correct is not None and not args.notes):
         parser.error("Provide a WAV file and use --notes with --correct")
-    run(Dictation(args.lang, voice=args.voice, arpa=args.arpa), args.wav, args.notes, args.correct)
+    run(
+        Dictation(args.lang, voice=args.voice, arpa=args.arpa, adapt=args.adapt),
+        args.wav,
+        args.notes,
+        args.correct,
+    )
 
 
 if __name__ == "__main__":

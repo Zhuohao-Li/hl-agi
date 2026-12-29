@@ -39,3 +39,23 @@ def test_notes_cannot_change_another_language():
     engine.lang = "zh"
     with pytest.raises(ValueError):
         engine.decode(None, dictate.Feedback("en"))
+
+
+def test_optional_arpa_file_does_not_trigger_download(tmp_path, monkeypatch):
+    from experiments.asr import arpa
+
+    monkeypatch.setattr(arpa, "FILE", tmp_path / "absent")
+    monkeypatch.setattr(arpa, "urlopen", lambda *_: pytest.fail("unexpected download"))
+    with pytest.raises(ValueError, match="Prepare"):
+        arpa.source(["word"])
+
+
+def test_optional_feature_transform_uses_no_notes(monkeypatch):
+    from experiments.asr import feature_adapt
+
+    engine = object.__new__(dictate.Dictation)
+    engine.adapt = True
+    engine.voice = "model"
+    engine.tone = None
+    monkeypatch.setattr(feature_adapt, "estimate", lambda model, x: (model + x, None))
+    assert engine.observe("wav") == "modelwav"
