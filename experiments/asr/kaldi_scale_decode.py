@@ -1,0 +1,95 @@
+"""Decode new SAT models against exactly the same waveforms as the seed model."""
+
+import argparse
+from pathlib import Path
+
+from . import (
+    kaldi_decode,
+    kaldi_large,
+    kaldi_recipe,
+    kaldi_refresh,
+    kaldi_rescore,
+    kaldi_vox,
+    kaldi_vox_adapt,
+)
+from .kaldi_setup import BASE
+
+SPLITS = ("dev", "validation", "holdout", "fresh", "check", "blind")
+SYSTEMS = ("seed", "speed", "scale")
+
+
+def directory(base, system, lang):
+    if system not in SYSTEMS or lang not in ("zh", "en"):
+        raise ValueError("Unknown acoustic model or language")
+    return base / lang if system == "seed" else base / system / lang
+
+
+def keys(file):
+    items = [row.split()[0] for row in file.read_text().splitlines()]
+    if not items or len(set(items)) != len(items):
+        raise ValueError(f"Empty or repeated key in {file}")
+    return set(items)
+
+
+def inputs(source, target):
+    # The seed features are absolute paths into its MFCC archives. Do not
+    # share split_data.sh's mutable per-job directories or any reference text.
+    ids = keys(source / "wav.scp")
+    for name in ("feats.scp", "utt2spk"):
+        if keys(source / name) != ids:
+            raise ValueError(f"Feature or speaker mismatch in {source / name}")
+    if keys(source / "spk2utt") != keys(source / "cmvn.scp"):
+        raise ValueError("Missing CMVN statistics")
+    if source == target:
+        return
+    for name in ("wav.scp", "feats.scp", "utt2spk", "spk2utt", "cmvn.scp"):
+        kaldi_refresh.link(source / name, target / name)
+
+
+def decode(base, system, lang, split, nj):
+    if split not in SPLITS or nj < 1:
+        raise ValueError("Expected a known evaluation split and a positive job count")
+    root = directory(base, system, lang)
+    seed = base / lang
+    data = seed / "data" / split
+    jobs = min(nj, len(keys(data / "spk2utt")))
+    if system == "seed" and not (data / "cmvn.scp").exists():
+        kaldi_recipe.features(seed, lang, split, jobs)
+    if root != seed:
+        marker = (root / "exp/sat/.complete").read_text()
+        if not marker.strip() or marker != (root / "train.sha256").read_text():
+            raise ValueError("Mismatched acoustic training manifest")
+    inputs(data, root / "data" / split)
+    if lang == "en":
+        if seed == root:
+            kaldi_vox.decode(root, split, nj=jobs)
+            kaldi_vox_adapt.decode(root, split, nj=jobs)
+        else:
+            # Independent VoxForge passes use the same input features for all systems.
+            for name in ("vox", "adapt"):
+                for item in (f"graph_{name}", f"decode_{name}_{split}"):
+                    kaldi_refresh.link(seed / "exp/vox" / item, root / "exp/vox" / item)
+    kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=jobs)
+    if lang == "en":
+        kaldi_large.rescore(root, split)
+    else:
+        for graph in ("lm3", "words"):
+            kaldi_decode.decode(root, "sat", graph, split, sat=True, nj=jobs)
+        kaldi_rescore.rescore(root, "sat", split, lm="dense")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lang", choices=("zh", "en"))
+    parser.add_argument("system", choices=SYSTEMS)
+    parser.add_argument("splits", nargs="+", choices=SPLITS)
+    parser.add_argument("--base", type=Path, default=BASE)
+    parser.add_argument("--nj", type=int, default=5)
+    args = parser.parse_args()
+    for split in args.splits:
+        decode(args.base.resolve(), args.system, args.lang, split, args.nj)
+        print(f"Decoded {args.system} {args.lang} {split}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
