@@ -1,4 +1,5 @@
 import csv
+from pathlib import Path
 
 import pytest
 
@@ -79,3 +80,8 @@ def test_rejects_invalid_episode_with_line_number(tmp_path, change):
         writer.writerows(rows)
     with pytest.raises(ValueError, match="line 2"):
         verify(path, "local")
+
+
+def test_published_planner_results_cover_all_article_openings():
+    path = Path(__file__).resolve().parents[1] / "experiments/breakout/article.csv"
+    assert "31/31 at 864" in verify(path, "planner")
