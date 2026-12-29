@@ -55,9 +55,9 @@ class Feedback:
             self.cues[str(name)] = (min(count + len(chunk), 255), center)
         while len(self.cues) > 144:
             del self.cues[next(iter(self.cues))]
-        while self.past and len(self.dump()) > LIMIT:
+        while self.past and self._oversized():
             self.past.pop(0)
-        while self.cues and len(self.dump()) > LIMIT:
+        while self.cues and self._oversized():
             del self.cues[next(iter(self.cues))]
 
     def evidence(self, frames):
@@ -78,7 +78,7 @@ class Feedback:
             pairs.update(pairwise(parts))
         return words, pairs
 
-    def dump(self):
+    def _raw(self):
         names = list(self.cues)
         header = json.dumps(
             [self.lang, self.past, names], ensure_ascii=False, separators=(",", ":")
@@ -86,7 +86,14 @@ class Feedback:
         codes = b"".join(
             bytes([n]) + (v * 16).astype("i1").tobytes() for n, v in self.cues.values()
         )
-        return MAGIC + zlib.compress(header + b"\0" + codes, 9)
+        return header + b"\0" + codes
+
+    def _oversized(self):
+        raw = self._raw()
+        return len(raw) > 65536 or len(MAGIC) + len(zlib.compress(raw, 9)) > LIMIT
+
+    def dump(self):
+        return MAGIC + zlib.compress(self._raw(), 9)
 
     @classmethod
     def restore(cls, data, lang):

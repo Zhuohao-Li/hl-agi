@@ -33,3 +33,11 @@ def test_retention_and_word_boundaries():
         assert len(mem.dump()) <= LIMIT
     assert len(mem.cues) <= 144
     assert all(first != "word" for first, second in mem.history()[1])
+
+
+def test_highly_compressible_history_still_roundtrips():
+    mem = Feedback("zh")
+    for _ in range(10):
+        mem.observe(["你好" * 1500], np.empty((0, 32)), ())
+    assert 0 < len(mem.past) < 10
+    assert Feedback.restore(mem.dump(), "zh").past == mem.past
