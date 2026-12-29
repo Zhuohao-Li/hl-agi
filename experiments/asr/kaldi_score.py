@@ -52,13 +52,26 @@ def _characters(words: list[str]) -> list[str]:
     return [unit for word in words for unit in (word if word.isalnum() else (word,))]
 
 
-def read(
-    data_dir: Path | str, words_txt: Path | str, hyp_txt: Path | str, *, characters: bool = False
-) -> list[tuple[str, int, int, int]]:
-    """Return (original ID, reference tokens, decoded tokens, edits) in text order.
+def transcripts(words_txt, hyp_txt, *, characters=False) -> dict[str, list[str]]:
+    """Convert an archive to tokens without reading reference text or metadata."""
+    words = _words(Path(words_txt))
+    output = {}
+    for key, ids in _keyed(Path(hyp_txt)).items():
+        if ids[:1] == ["["] and ids[-1:] == ["]"]:
+            ids = ids[1:-1]
+        hyp = []
+        for item in ids:
+            if not item.isdecimal() or int(item) not in words:
+                raise ValueError(f"{key}: unknown word ID {item}")
+            word = words[int(item)]
+            if word:
+                hyp.append(word)
+        output[key] = _characters(hyp) if characters else hyp
+    return output
 
-    With characters=True, split both sides before counting tokens and edits.
-    """
+
+def compare(data_dir, hyps, *, characters=False):
+    """Score already tokenized predictions, counting missing utterances as deletions."""
     directory = Path(data_dir)
     refs = _keyed(directory / "text")
     mapping = _keyed(directory / "id_map.tsv")
@@ -69,28 +82,28 @@ def read(
     if len({row[0] for row in mapping.values()}) != len(refs):
         raise ValueError("Duplicate original ID in id_map.tsv")
 
-    words = _words(Path(words_txt))
-    hyps = _keyed(Path(hyp_txt))
     extras = hyps.keys() - refs.keys()
     if extras:
         raise ValueError(f"Unexpected hypothesis key {min(extras)}")
     scores = []
     for key, reference in refs.items():
         ref = [token.casefold() for token in reference]
-        ids = hyps.get(key, [])
-        if ids[:1] == ["["] and ids[-1:] == ["]"]:
-            ids = ids[1:-1]
-        hyp = []
-        for item in ids:
-            if not item.isdecimal() or int(item) not in words:
-                raise ValueError(f"{key}: unknown word ID {item}")
-            word = words[int(item)]
-            if word:
-                hyp.append(word)
         if characters:
-            ref, hyp = _characters(ref), _characters(hyp)
+            ref = _characters(ref)
+        hyp = hyps.get(key, [])
         scores.append((mapping[key][0], len(ref), len(hyp), edits(ref, hyp)))
     return scores
+
+
+def read(
+    data_dir: Path | str, words_txt: Path | str, hyp_txt: Path | str, *, characters: bool = False
+) -> list[tuple[str, int, int, int]]:
+    """Return (original ID, reference tokens, decoded tokens, edits) in text order.
+
+    With characters=True, split both sides before counting tokens and edits.
+    """
+    hyps = transcripts(words_txt, hyp_txt, characters=characters)
+    return compare(data_dir, hyps, characters=characters)
 
 
 def main():

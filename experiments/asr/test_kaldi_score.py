@@ -56,11 +56,15 @@ def test_reject_bad_hypotheses(files, record, error):
         kaldi_score.read(*files)
 
 
-def test_reject_incomplete_mapping_and_nonunique_word_ids(files):
-    data, words, _ = files
+def test_reject_nonunique_word_ids(files):
+    _, words, _ = files
     words.write_text("a 1\nb 1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="duplicate word ID"):
         kaldi_score.read(*files)
+
+
+def test_reject_incomplete_mapping(files):
+    data, _, _ = files
     (data / "id_map.tsv").write_text("u1\t001\n", encoding="utf-8")
     with pytest.raises(ValueError, match="id_map"):
         kaldi_score.read(*files)
@@ -104,3 +108,15 @@ def test_character_cli(files, monkeypatch, capsys):
     output = capsys.readouterr()
     assert output.out.splitlines()[-1] == "原句,2,2,1"
     assert "1/2 = 50.00%" in output.err
+
+
+def test_cross_graph_tokens_do_not_need_transcripts(files):
+    data, words, hyp = files
+    (data / "text").unlink()
+    words.write_text("<eps> 0\n你好 1\n<unk> 2\n", encoding="utf-8")
+    hyp.write_text("u1 1 0 2\nu2 [ ]\n")
+    assert kaldi_score.transcripts(words, hyp, characters=True) == {
+        "u1": ["你", "好", "<unk>"],
+        "u2": [],
+    }
+    assert kaldi_score.transcripts(words, hyp) == {"u1": ["你好", "<unk>"], "u2": []}
