@@ -60,3 +60,14 @@ def make_env(start: Start) -> gym.Env:
     frames = _BreakoutFrames(env, start)
     processed = AtariPreprocessing(frames, noop_max=0, frame_skip=4)
     return FrameStackObservation(processed, stack_size=4)
+
+
+def reference():
+    """Use EnvPool's published, already-developed policy as an optional comparator."""
+    from envpool.atari.heuristic import Breakout
+
+    player = Breakout(raw=False)
+    # The policy returns a button index, not a full ALE joystick value.
+    if tuple(ale_py.Action(code).name for code in player.actions) != BUTTONS:
+        raise ValueError("The EnvPool controller's action ordering changed")
+    return player.start()

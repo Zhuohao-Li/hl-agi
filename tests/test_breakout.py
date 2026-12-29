@@ -62,3 +62,11 @@ def test_frame_limit_includes_wait_and_can_interrupt_an_action(monkeypatch):
         _, _, terminated, truncated, info = env.step(0)
         assert truncated and not terminated
         assert info["episode_frame_number"] == 8
+
+
+def test_reference_uses_public_button_order():
+    pytest.importorskip("envpool")
+    policy = breakout.reference()
+    with breakout.make_env(Start(4)) as env:
+        obs, _ = env.reset()
+        assert env.action_space.contains(policy(obs, 0))

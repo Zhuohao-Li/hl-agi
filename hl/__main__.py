@@ -1,6 +1,7 @@
 """Run a reproducible side-by-side policy comparison."""
 
 import argparse
+from importlib.util import find_spec
 from pathlib import Path
 
 from .benchmark import TASKS, compare, openings, save, summarize
@@ -15,9 +16,11 @@ def main():
     parser.add_argument("--output", type=Path, help="Episode CSV, defaults to runs/TASK-SPLIT.csv")
     args = parser.parse_args()
     available = TASKS[args.task].policies
-    names = args.policies or list(available)
+    names = args.policies or [name for name in available if name != "reference"]
     if len(set(names)) != len(names) or not set(names) <= available.keys():
         parser.error(f"Choose distinct policies from: {', '.join(available)}")
+    if "reference" in names and find_spec("envpool") is None:
+        parser.error("For the published policy first run: uv sync --locked --extra reference")
     starts = openings(args.task, args.split)
     results = compare(args.task, names, starts, args.jobs)
     for line in summarize(results):

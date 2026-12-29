@@ -25,7 +25,9 @@ class Task:
 
 TASKS = {
     "breakout": Task(
-        breakout.make_env, breakout.article_starts, {"chase": Chase, "landing": Landing}
+        breakout.make_env,
+        breakout.article_starts,
+        {"chase": Chase, "landing": Landing, "reference": breakout.reference},
     ),
     "pendulum": Task(
         pendulum.make_env,
