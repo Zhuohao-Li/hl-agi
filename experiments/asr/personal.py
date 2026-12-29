@@ -15,6 +15,10 @@ from .mixture import Mixture
 from .speech import tokens
 
 
+class Unalignable(ValueError):
+    """Unable to map this correction to the voice's state sequence."""
+
+
 def transcript_path(phrases, words):
     """Maximize covered tokens, then prefer fewer uninterrupted pronunciations."""
     best = {0: (0, 0, [0])}
@@ -31,7 +35,7 @@ def transcript_path(phrases, words):
                 best[end] = (*score, [*path, *step, 0])
     unknown, _, path = best[len(words)]
     if unknown == len(words):
-        raise ValueError("No known pronunciation in this correction")
+        raise Unalignable("No known pronunciation in this correction")
     return np.array(path, np.int32), unknown
 
 
@@ -103,7 +107,7 @@ class Speaker:
         path, unknown = transcript_path(self.phrases, tokens(text, self.lang))
         x = listen.features(samples, self.base)
         if np.count_nonzero(path) > len(x):
-            raise ValueError("Too little speech for the corrected text")
+            raise Unalignable("Too little speech for the corrected text")
         if unknown:
             # A filler can match any base phone at a surcharge. Remove filler
             # frames entirely before accumulating speaker-specific observations.
