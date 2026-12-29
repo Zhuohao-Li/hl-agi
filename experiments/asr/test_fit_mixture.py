@@ -25,3 +25,26 @@ def test_fit_reload_and_recognize():
         Speech("en", [], base.entries, mixture=Mixture.from_single(base))
     with pytest.raises(ValueError):
         list(refine(base, []))
+
+
+def test_extend_from_saved_eight_component_seed():
+    rng = np.random.default_rng(42)
+    mean = rng.normal(size=(8, 4, D)).astype("f")
+    seed = Mixture(mean, np.ones_like(mean), np.full((8, 4), 1 / 8))
+    model = Speech("zh", ["a"], [("啊", (0,), 10)], mixture=seed)
+    base = Speech.load(model.dump())
+    original = base.emissions.dump()
+    path = np.array([0, 1, 2, 3, 0])
+    x = np.repeat(mean[0, path], 6, axis=0)
+    examples = [(x, path)]
+    extended = list(refine(base, examples, extend=True))
+    assert [m.k for m in extended] == [16, 32]
+    assert base.emissions.dump() == original
+    for mixture in extended:
+        saved = Speech(base.lang, base.phones, base.entries, mixture=mixture).dump()
+        restored = Speech.load(saved)
+        assert restored.entries == base.entries
+        np.testing.assert_array_equal(restored.emissions(x), mixture.quantized()(x))
+    wrong = Speech(base.lang, base.phones, base.entries, mixture=extended[0])
+    with pytest.raises(ValueError, match="eight-component"):
+        list(refine(wrong, examples, extend=True))
