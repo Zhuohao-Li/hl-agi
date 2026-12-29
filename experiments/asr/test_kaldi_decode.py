@@ -1,0 +1,70 @@
+"""Synthetic Kaldi recipes. No speech data, graphs or Kaldi installation required."""
+
+import gzip
+import subprocess
+
+import pytest
+
+from experiments.asr.kaldi_decode import decode
+
+
+@pytest.fixture
+def recipe(tmp_path):
+    # The three filters pass synthetic word IDs through and record their arguments.
+    (tmp_path / "path.sh").write_text(
+        """
+export LOCAL_KALDI=ready
+lattice-scale() { echo "$*" > scale; cat; }
+lattice-add-penalty() { echo "$*" > penalty; cat; }
+lattice-best-path() { echo "$*" > best; cat; }
+"""
+    )
+    out = tmp_path / "exp/tri1/decode_tg_dev"
+    out.mkdir(parents=True)
+    (out / "num_jobs").write_text("2\n")
+    for i, row in enumerate((b"abc 14 7\n", b"def\n", b"stale 9\n"), 1):
+        (out / f"lat.{i}.gz").write_bytes(gzip.compress(row))
+    return tmp_path, out
+
+
+@pytest.mark.parametrize("sat", [False, True])
+def test_recipe_and_reuse(recipe, sat):
+    root, out = recipe
+    script = root / "steps" / ("decode_fmllr.sh" if sat else "decode.sh")
+    script.parent.mkdir()
+    script.write_text('#!/bin/bash\n[[ "$LOCAL_KALDI" == ready ]] && echo "$*" > options\n')
+    script.chmod(0o755)
+    args = root, "tri1", "tg", "dev"
+    target = decode(*args, sat=sat, nj=2)
+    assert (root / "options").read_text().strip() == (
+        "--skip-scoring true --cmd run.pl --nj 2 --beam 13 --lattice-beam 7 "
+        "exp/tri1/graph_tg data/dev exp/tri1/decode_tg_dev"
+    )
+    assert target == out / "hyp.txt"
+    assert target.read_bytes() == b"abc 14 7\ndef\n"
+    assert (root / "best").read_text().strip() == "ark:- ark,t:-"
+    script.rename(script.with_suffix(".unused"))
+    assert decode(*args, reuse=True, lmwt=8.5, wip=-1.25) == target
+    assert (root / "scale").read_text().strip() == "--inv-acoustic-scale=8.5 ark:- ark:-"
+    assert (root / "penalty").read_text().strip() == "--word-ins-penalty=-1.25 ark:- ark:-"
+    assert target.read_bytes() == b"abc 14 7\ndef\n"
+
+
+def test_bad_shard_never_publishes_partial_ids(recipe):
+    root, out = recipe
+    (out / "hyp.txt").write_text("old\n")
+    (out / "lat.2.gz").write_bytes(b"not gzip")
+    with pytest.raises(subprocess.CalledProcessError):
+        decode(root, "tri1", "tg", "dev", reuse=True)
+    assert (out / "hyp.txt").read_text() == "old\n"
+
+
+@pytest.mark.parametrize("invalid", [{"lmwt": 0}, {"nj": 0}, {"wip": float("nan")}])
+def test_reject_invalid_settings(tmp_path, invalid):
+    with pytest.raises(ValueError):
+        decode(tmp_path, "tri1", "tg", "dev", **invalid)
+
+
+def test_reject_unsafe_recipe_paths(tmp_path):
+    with pytest.raises(ValueError):
+        decode(tmp_path, "../model", "tg", "dev")
