@@ -16,6 +16,7 @@ from .core import Episode, Policy, Start, evaluate
 from .edge import Edge
 from .landing import Landing
 from .narrow import Narrow
+from .planner import Planner
 from .precision import Precision
 
 
@@ -36,6 +37,7 @@ TASKS = {
             "precision": Precision,
             "edge": Edge,
             "narrow": Narrow,
+            "planner": Planner,
             "reference": breakout.reference,
         },
     ),
