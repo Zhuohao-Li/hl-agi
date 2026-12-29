@@ -1,0 +1,87 @@
+"""Explore fixed reranking alternatives on development audio only."""
+
+import argparse
+import csv
+import sys
+from pathlib import Path
+
+from . import kaldi_compare, kaldi_context, kaldi_fusion, kaldi_score, kaldi_spell
+from .kaldi_scale_decode import SYSTEMS, directory
+from .kaldi_setup import BASE
+
+DEVELOPMENT = ("dev", "validation")
+
+
+def mandarin(root, split, index):
+    def predict(lm, params):
+        return kaldi_compare.predict(root, "zh", split, lm, params)
+
+    direct = predict("direct", (12, 0, 0))
+    dense = predict("dense", (12, -0.5, 0))
+    words = predict("words", (15, 0, 0))
+    vote = kaldi_compare.combine(direct, words, dense)
+    context = kaldi_context.predict(root, split)
+    for name, hyps in [
+        ("direct", direct),
+        ("dense", dense),
+        ("words", words),
+        ("vote", vote),
+        ("context", context),
+    ]:
+        yield name, hyps
+        yield f"{name}_spell", {k: kaldi_spell.correct(tokens, index) for k, tokens in hyps.items()}
+
+
+def english(root, split, full):
+    with kaldi_fusion.session(root, split) as fusion:
+        yield "pair", fusion.predict(large=True)
+        for primary in ("large_direct", "full") if full else ("large_direct",):
+            for wip in (0, -1.5):
+                for weight in (0.5, 0.7, 0.9, 1):
+                    yield (
+                        f"{primary}_{weight}_{wip}",
+                        fusion.mix(primary=primary, weight=weight, penalty=wip),
+                    )
+
+
+def trial(base, system, lang, split, *, full=False):
+    if split not in DEVELOPMENT:
+        raise ValueError("Tuning is limited to dev and validation")
+    root = directory(base, system, lang)
+    candidates = (
+        english(root, split, full) if lang == "en" else mandarin(root, split, kaldi_spell.build())
+    )
+    data = base / lang / "data" / split
+    for name, outputs in candidates:
+        rows = kaldi_score.compare(data, outputs, characters=lang == "zh")
+        yield (
+            lang,
+            split,
+            system,
+            name,
+            len(rows),
+            sum(r[1] for r in rows),
+            sum(r[2] for r in rows),
+            sum(r[3] for r in rows),
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lang", choices=("zh", "en"))
+    parser.add_argument("system", choices=SYSTEMS)
+    parser.add_argument("split", choices=DEVELOPMENT)
+    parser.add_argument("--full", action="store_true", help="Also compare exact LM replacement")
+    parser.add_argument("--base", type=Path, default=BASE)
+    args = parser.parse_args()
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(
+        ("lang", "split", "system", "method", "rows", "reference", "recognized", "edits")
+    )
+    for row in trial(**vars(args)):
+        writer.writerow(row)
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
