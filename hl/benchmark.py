@@ -13,6 +13,7 @@ import gymnasium as gym
 from . import breakout, pendulum, reacher
 from .chase import Chase
 from .core import Episode, Policy, Start, evaluate
+from .edge import Edge
 from .landing import Landing
 from .precision import Precision
 
@@ -32,6 +33,7 @@ TASKS = {
             "chase": Chase,
             "landing": Landing,
             "precision": Precision,
+            "edge": Edge,
             "reference": breakout.reference,
         },
     ),
