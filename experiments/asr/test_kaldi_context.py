@@ -58,6 +58,19 @@ def test_rerank_two_shards_separate_offsets_and_preserve_ties(recipe):
     }
 
 
+def test_direct_uses_its_own_graph_word_ids(recipe):
+    graph = recipe / "exp/sat/graph_direct"
+    graph.mkdir()
+    (graph / "words.txt").write_text("河 1\n山 2\n")
+    out = graph.parent / "decode_direct_dev"
+    out.mkdir()
+    (out / "num_jobs").write_text("1\n")
+    (out / "lat.1.gz").write_bytes(gzip.compress(b"talk-a-1 1 12 2 1\n"))
+    assert list(context._paths(recipe, "dev", "direct", "0.083333", 12)) == [
+        ("talk-a", 0.0, "山河", ["山", "河"])
+    ]
+
+
 def test_seen_is_sentence_local_and_overlap_counts_once(recipe):
     seen = context._seen({"有云山河", "山山", "山河秀美"})
     assert "山山" not in seen

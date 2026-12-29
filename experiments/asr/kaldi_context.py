@@ -43,6 +43,8 @@ def _paths(root, split, graph, scale, lmwt):
     with TemporaryDirectory() as tmp:
         subprocess.run(["bash", "-c", _EXTRACT, "nbest", scale, tmp, *shards], cwd=root, check=True)
         table = root / "data" / f"lang_{graph}" / "words.txt"
+        if graph == "direct":
+            table = root / "exp/sat/graph_direct/words.txt"
         paths = kaldi_score.transcripts(table, Path(tmp) / "ids", characters=True)
         lm = _costs(Path(tmp) / "lm")
         ac = _costs(Path(tmp) / "ac")
