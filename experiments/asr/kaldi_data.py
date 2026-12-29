@@ -39,12 +39,19 @@ def _rows(lang, split):
     return dev
 
 
-def export(lang: str, root: Path, split: str):
+def export(lang: str, root: Path, split: str, *, by_speaker=False):
     """Write five UTF-8 files sorted by Kaldi key. Return utterance and speaker counts."""
+    if by_speaker:
+        if split not in ("holdout", "fresh"):
+            raise ValueError("--by-speaker requires --split holdout or --split fresh")
+        from .kaldi_groups import speaker_id
+
     speakers = defaultdict(list)
     rows = []
     seen = set()
     for i, (path, text, speaker, original) in enumerate(_rows(lang, split)):
+        if by_speaker:
+            speaker = speaker_id(lang, split, original)
         words = tokens(text, lang)
         if not words or original in seen:
             raise ValueError(f"Empty transcript or repeated ID: {original}")
@@ -57,7 +64,7 @@ def export(lang: str, root: Path, split: str):
     if not rows:
         raise ValueError(f"No {lang} utterances in {split}")
     rows.sort()
-    directory = Path(root) / "data" / split
+    directory = Path(root) / "data" / (split + "_spk" if by_speaker else split)
     directory.mkdir(parents=True, exist_ok=True)
 
     def write(name, lines):
@@ -80,9 +87,16 @@ def main():
         choices=("train", "dev", "holdout", "fresh"),
         help="Export one split only. Defaults to train and dev.",
     )
+    parser.add_argument(
+        "--by-speaker",
+        action="store_true",
+        help="Group evaluation recordings by speaker in a separate <split>_spk directory.",
+    )
     args = parser.parse_args()
+    if args.by_speaker and args.split not in ("holdout", "fresh"):
+        parser.error("--by-speaker requires --split holdout or --split fresh")
     for split in [args.split] if args.split else ["train", "dev"]:
-        n, speakers = export(args.lang, args.root, split)
+        n, speakers = export(args.lang, args.root, split, by_speaker=args.by_speaker)
         print(f"{args.lang} {split} {n} utterances, {speakers} speakers", flush=True)
 
 

@@ -86,3 +86,56 @@ def test_duplicate_ids_are_not_silently_dropped(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="repeated ID"):
         kaldi_data.export("en", tmp_path, "train")
     assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("split", ["holdout", "fresh"])
+def test_by_speaker_librispeech_groups_chapters_without_overwriting_default(
+    tmp_path, monkeypatch, split
+):
+    records = [
+        (tmp_path / "a.wav", "A", "en", "123-12-0000"),
+        (tmp_path / "b.wav", "B", "en", "123-13-0002"),
+        (tmp_path / "c.wav", "C", "en", "456-12-0000"),
+    ]
+    monkeypatch.setattr(holdout if split == "holdout" else fresh, "records", lambda: records)
+    kaldi_data.export("en", tmp_path, split)
+    default = tmp_path / "data" / split
+    before = {p.name: p.read_bytes() for p in default.iterdir()}
+    monkeypatch.setattr(
+        sys, "argv", ["kaldi_data", "en", str(tmp_path), "--split", split, "--by-speaker"]
+    )
+    kaldi_data.main()
+    grouped = default.with_name(split + "_spk")
+    assert before == {p.name: p.read_bytes() for p in default.iterdir()}
+    assert set(_mapping(grouped, "id_map.tsv").values()) == {row[-1] for row in records}
+    assert {k: len(v.split()) for k, v in _mapping(grouped, "spk2utt").items()} == {
+        "123": 2,
+        "456": 1,
+    }
+
+
+def test_mandarin_groups_cover_exactly_the_audited_row_numbers():
+    from experiments.asr import kaldi_groups, speakers
+
+    for source, split in ((holdout, "holdout"), (fresh, "fresh")):
+        keys = {f"zh-{i:04d}" for lang, i in source._manifest() if lang == "zh"}
+        groups = {key: kaldi_groups.speaker_id("zh", split, key) for key in keys}
+        assert len(groups) == 100 and len(set(groups.values())) == 20
+        if split == "holdout":
+            assert groups == speakers.mapping()
+        else:
+            assert groups["zh-0053"] == "S0764"
+            assert groups["zh-7158"] == "S0916"
+            assert groups.keys() == kaldi_groups._FRESH.keys()
+            assert groups.keys().isdisjoint(speakers.mapping())
+    with pytest.raises(KeyError):
+        kaldi_groups.speaker_id("zh", "fresh", "zh-0017")
+    with pytest.raises(ValueError):
+        kaldi_groups.speaker_id("en", "holdout", "123-without-chapter")
+
+
+def test_by_speaker_does_not_target_training_or_dev(tmp_path):
+    for split in ("train", "dev"):
+        with pytest.raises(ValueError, match="by-speaker"):
+            kaldi_data.export("zh", tmp_path, split, by_speaker=True)
+    assert not (tmp_path / "data").exists()
