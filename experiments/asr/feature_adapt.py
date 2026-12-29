@@ -86,19 +86,28 @@ def _adapt(views, weights, states, params):
     return out.astype("f").reshape(views.shape)
 
 
-def predict(model, samples, search=fast_decode.decode):
-    """Return tokens after two passes. No reference text or speaker history is used."""
+def estimate(model, samples, search=fast_decode.decode):
+    """Estimate the second-pass state costs without observing the true transcript."""
     lang, params, labels, words, prior = variants.build(model) if model[0] == "en" else model
     penalty = balance.penalties(lang, labels, prior)
     views, weights = _views(samples, lang, params)
     cost = _costs(views, weights, params)
     first = search(cost, words, penalty)
     if not first:
-        return []
+        return cost, None
     path = [0]
     for i in first:
         path.extend((*words[i], 0))
     states = align(cost, np.asarray(path, np.int32))
     adjusted = _adapt(views, weights, states, params)
-    second = search(_costs(adjusted, weights, params), words, penalty)
+    return _costs(adjusted, weights, params), (words, penalty, labels)
+
+
+def predict(model, samples, search=fast_decode.decode):
+    """Return tokens after two passes. No reference text or speaker history is used."""
+    adapted, dictionary = estimate(model, samples, search)
+    if dictionary is None:
+        return []
+    words, penalty, labels = dictionary
+    second = search(adapted, words, penalty)
     return [token for i in second for token in labels[i].split()]
