@@ -171,3 +171,29 @@ def test_fourgram_and_trigram_use_separate_lattices_and_vocabularies(recipe):
 def test_invalid_mix_parameters(tmp_path, kwargs):
     with pytest.raises(ValueError):
         mix(tmp_path, "dev", **kwargs)
+
+
+def test_calibration_blends_matching_graph_names_from_two_fits(recipe):
+    other = recipe.parent / "second fit"
+    other.mkdir()
+    shutil.copyfile(recipe / "path.sh", other / "path.sh")
+    shutil.copytree(recipe / "exp/vox/decode_vox_demo", other / "exp/sat/decode_books_demo")
+    shutil.copytree(recipe / "exp/vox/graph_vox", other / "data/lang_books")
+    source = kaldi_fusion.Source
+    with session(recipe, "demo") as engine:
+        assert engine.blend({source(recipe, "books"): 2, source(other, "books"): 3}) == {
+            k: ["blue" if k in "ace" else "red"] for k in "abcdef"
+        }
+        assert engine.blend({source(recipe, "books", 18, 1.5): 1}) == {k: ["red"] for k in "abcdef"}
+        assert len(engine.archives) == 2 and len(engine.scaled) == 3
+
+
+def test_calibration_rejects_invalid_sources_and_posteriors(tmp_path):
+    source = kaldi_fusion.Source
+    for name, value in [("books", 0), ("vox", float("inf")), ("../oops", 1)]:
+        with pytest.raises(ValueError):
+            source(tmp_path, name, value)
+    with session(tmp_path, "demo") as engine:
+        for value in (0, -1, float("nan")):
+            with pytest.raises(ValueError):
+                engine.blend({source(tmp_path, "books"): value})

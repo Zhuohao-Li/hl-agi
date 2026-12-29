@@ -4,6 +4,7 @@ import math
 import re
 import subprocess
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
@@ -65,6 +66,23 @@ def _archive(root, directory, codes, target):
         _remap(raw, mapped, codes)
 
 
+@dataclass(frozen=True)
+class Source:
+    """One graph, acoustic fit and optional calibration for posterior averaging."""
+
+    root: Path
+    graph: str
+    lmwt: float | None = None
+    temperature: float | None = None
+
+    def __post_init__(self):
+        if self.graph not in _SYSTEMS:
+            raise ValueError("Unknown graph")
+        for value in (self.lmwt, self.temperature):
+            if value is not None and not (math.isfinite(value) and value > 0):
+                raise ValueError("Expected a positive finite scale")
+
+
 class _Session:
     def __init__(self, root, split, work):
         self.root = root
@@ -74,18 +92,23 @@ class _Session:
         self.archives = {}
         self.scaled = {}
 
-    def _prepare(self, name, penalty):
-        if (name, penalty) in self.scaled:
-            return self.scaled[name, penalty]
+    def _prepare(self, source, penalty):
+        if isinstance(source, str):
+            source = Source(self.root, source)
+        if (source, penalty) in self.scaled:
+            return self.scaled[source, penalty]
+        root, name = key = (source.root, source.graph)
         model, symbols, lmwt, temp = _SYSTEMS[name]
-        if name not in self.archives:
-            table = _words(self.root / symbols)
+        lmwt = source.lmwt or lmwt
+        temp = source.temperature or temp
+        if key not in self.archives:
+            table = _words(root / symbols)
             vocab = self.vocabulary
             codes = {i: vocab.setdefault(w, len(vocab)) for i, w in sorted(table.items())}
-            directory = self.root / "exp" / model / f"decode_{name}_{self.split}"
-            archive = self.work / f"{name}.txt"
-            _archive(self.root, directory, codes, archive)
-            self.archives[name] = archive
+            directory = root / "exp" / model / f"decode_{name}_{self.split}"
+            archive = self.work / f"source-{len(self.archives)}.txt"
+            _archive(root, directory, codes, archive)
+            self.archives[key] = archive
         # Charge word insertions before scaling the posterior temperature.
         index = self.work / f"scaled-{len(self.scaled)}.scp"
         _run(
@@ -93,14 +116,23 @@ class _Session:
             'lattice-add-penalty --word-ins-penalty="$1" "ark:$2" ark:- | '
             'lattice-scale --acoustic-scale="$3" --lm-scale="$4" ark:- "ark,scp:$5,$6"',
             str(penalty),
-            self.archives[name],
+            self.archives[key],
             str(1 / (lmwt * temp)),
             str(1 / temp),
             index.with_suffix(".ark"),
             index,
         )
-        self.scaled[name, penalty] = (f"scp:{index}", _ordered_index(index))
-        return self.scaled[name, penalty]
+        self.scaled[source, penalty] = (f"scp:{index}", _ordered_index(index))
+        return self.scaled[source, penalty]
+
+    def blend(self, sources: dict[Source, float], penalty=0):
+        """Combine independently normalized lattices from one or more acoustic fits."""
+        total = sum(sources.values())
+        if not math.isfinite(total) or total <= 0 or any(w < 0 for w in sources.values()):
+            raise ValueError("Expected nonnegative weights with finite positive sum")
+        if not math.isfinite(penalty):
+            raise ValueError("Expected finite word insertion penalty")
+        return self._combine([(s, w / total) for s, w in sources.items()], penalty)
 
     def _combine(self, sources, penalty):
         active = [(name, w) for name, w in sources if w]
