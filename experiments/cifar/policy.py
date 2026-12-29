@@ -18,7 +18,22 @@ def edges(images: np.ndarray) -> np.ndarray:
     return np.hstack((color(images), np.stack(descriptors).reshape(len(images), -1)))
 
 
-FEATURES = {"color": color, "edges": edges}
+def _histogram(indices: np.ndarray, bins: int) -> np.ndarray:
+    """Square-root frequencies, keeping the images in the batch disjoint."""
+    offsets = np.arange(len(indices), dtype=np.int32)[:, None, None] * bins
+    counts = np.bincount((offsets + indices).ravel(), minlength=len(indices) * bins)
+    area = indices.shape[1] * indices.shape[2]
+    return np.sqrt(counts.reshape(-1, bins).astype(np.float32) / area)
+
+
+def palette(images: np.ndarray) -> np.ndarray:
+    """Retain multiple distinct colors even when the average color is identical."""
+    r, g, b = (images >> 5).astype(np.int32).transpose(1, 0, 2, 3)
+    colors = _histogram(64 * r + 8 * g + b, 512)
+    return np.hstack((edges(images), colors))
+
+
+FEATURES = {"color": color, "edges": edges, "palette": palette}
 
 
 def scores(images: np.ndarray, weights: np.ndarray, variant: str) -> np.ndarray:
