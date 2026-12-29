@@ -1,0 +1,5 @@
+policy,seed,noops,score,last_reward_step,decisions,frames,terminated,truncated
+always_measure,3,3,854.0,5781,5964,23859,True,False
+planner,3,3,864.0,7933,8731,34927,True,False
+offset_cap_6,0,0,856.0,7456,27000,108000,False,True
+planner,0,0,864.0,9384,9633,38532,True,False
