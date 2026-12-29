@@ -41,3 +41,22 @@ def test_replay_accounting_and_old_baseline():
                     totals[key] += int(row[key])
             assert tuple(totals.values()) == expected[lang]
             assert len(history) == (1 if split == "dev" else {"zh": 20, "en": 40}[lang])
+
+
+def test_fresh_is_frozen_disjoint_and_complete():
+    earlier = {r["id"] for name in ("pilot", "confirmation", "holdout") for r in read(name)}
+    rows = read("dictation-fresh")
+    assert len(rows) == len({r["id"] for r in rows}) == 200
+    assert len(earlier) == 340 and earlier.isdisjoint(r["id"] for r in rows)
+    assert all(
+        r[k] == "" for r in rows for k in ("online", "notes_bytes", "speaker", "prior_clips")
+    )
+    for lang, expected in [("zh", (1470, 845, 749, 1)), ("en", (1925, 1178, 1106, 0))]:
+        group = [r for r in rows if r["lang"] == lang]
+        assert len(group) == 100
+        assert (
+            tuple(
+                sum(int(r[k]) for r in group) for k in ("reference", "wide", "frozen", "seen_text")
+            )
+            == expected
+        )
