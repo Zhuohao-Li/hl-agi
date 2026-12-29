@@ -23,3 +23,12 @@ def test_scores_and_top1_agree():
     assert output.shape == (2, 100)
     assert output[:, 42].tolist() == [1.5, 1.5]
     np.testing.assert_array_equal(output.argmax(axis=1), predict(sample, weights, "color"))
+
+
+def test_corrupt_weight_fails_instead_of_selecting_a_class():
+    import pytest
+
+    weights = np.zeros((49, 100), dtype=np.float32)
+    weights[-1, 42] = np.nan
+    with pytest.raises(ValueError, match="Non-finite"):
+        predict(np.zeros((1, 3, 32, 32), dtype=np.uint8), weights, "color")

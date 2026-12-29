@@ -14,7 +14,10 @@ FEATURES = {"color": color}
 
 def scores(images: np.ndarray, weights: np.ndarray, variant: str) -> np.ndarray:
     features = FEATURES[variant](images)
-    return features @ weights[:-1] + weights[-1]
+    values = np.dot(features, weights[:-1]) + weights[-1]
+    if not np.isfinite(values).all():
+        raise ValueError("Non-finite class score")
+    return values
 
 
 def predict(images: np.ndarray, weights: np.ndarray, variant: str) -> np.ndarray:

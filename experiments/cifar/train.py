@@ -13,11 +13,11 @@ def fit(features: np.ndarray, labels: np.ndarray, classes: int = 100) -> np.ndar
     """Solve ridge regression for all classes at once. Keep the bias unpenalized."""
     center = features.mean(axis=0)
     x = features - center
-    gram = x.T @ x
+    gram = np.dot(x.T, x)
     gram.flat[:: gram.shape[0] + 1] += 10
     targets = np.eye(classes, dtype=np.float32)[labels]
-    w = np.linalg.solve(gram, x.T @ targets)
-    return np.vstack((w, targets.mean(axis=0) - center @ w))
+    w = np.linalg.solve(gram, np.dot(x.T, targets))
+    return np.vstack((w, targets.mean(axis=0) - np.dot(center, w)))
 
 
 def main():
