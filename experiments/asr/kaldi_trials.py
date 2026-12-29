@@ -30,6 +30,7 @@ def mandarin(root, split, index):
     ]:
         yield name, hyps
         yield f"{name}_spell", {k: kaldi_spell.correct(tokens, index) for k, tokens in hyps.items()}
+    yield "direct18", predict("direct", (18, 0, 0))
 
 
 def english(root, split, full):
@@ -44,15 +45,41 @@ def english(root, split, full):
                     )
 
 
-def trial(base, system, lang, split, *, full=False):
+def calibrated(root, lang, split, primary, companion=None):
+    """Keep one pronunciation graph fixed as the acoustic family changes."""
+    src = kaldi_fusion.Source
+    with kaldi_fusion.session(root, split) as engine:
+        for lmwt in (12, 15, 18, 21) if lang == "zh" else (9, 12, 15, 18):
+            for temp in (1, 1.5):
+                sat = {src(root, primary, lmwt, temp): 1}
+                if companion:
+                    sat[src(companion, primary, lmwt, temp)] = 1
+                name = f"{primary}_lm{lmwt}_t{temp}"
+                yield name, engine.blend(sat)
+                if lang == "en":
+                    vox = {src(root, graph): len(sat) / 2 for graph in ("vox", "adapt")}
+                    yield name + "_vox", engine.blend(sat | vox)
+
+
+def trial(base, system, lang, split, *, full=False, calibrate=None, companion=None):
     if split not in DEVELOPMENT:
         raise ValueError("Tuning is limited to dev and validation")
     root = directory(base, system, lang)
-    candidates = (
-        english(root, split, full) if lang == "en" else mandarin(root, split, kaldi_spell.build())
-    )
+    if companion and (not calibrate or companion == system):
+        raise ValueError("A second acoustic fit requires calibration and a different system")
+    if calibrate:
+        if full or (lang == "zh" and calibrate != "direct"):
+            raise ValueError("Choose a single calibration graph available in this language")
+        other = directory(base, companion, lang) if companion else None
+        candidates = calibrated(root, lang, split, calibrate, other)
+    elif lang == "en":
+        candidates = english(root, split, full)
+    else:
+        candidates = mandarin(root, split, kaldi_spell.build())
     data = base / lang / "data" / split
     for name, outputs in candidates:
+        if companion:
+            name += f"_with_{companion}"
         rows = kaldi_score.compare(data, outputs, characters=lang == "zh")
         yield (
             lang,
@@ -72,6 +99,8 @@ def main():
     parser.add_argument("system", choices=SYSTEMS)
     parser.add_argument("split", choices=DEVELOPMENT)
     parser.add_argument("--full", action="store_true", help="Also compare exact LM replacement")
+    parser.add_argument("--calibrate", choices=("direct", "large_direct", "full", "fourgram"))
+    parser.add_argument("--companion", choices=SYSTEMS, help="Average two acoustic fits")
     parser.add_argument("--base", type=Path, default=BASE)
     args = parser.parse_args()
     writer = csv.writer(sys.stdout, lineterminator="\n")

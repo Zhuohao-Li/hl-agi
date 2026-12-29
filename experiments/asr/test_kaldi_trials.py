@@ -39,3 +39,33 @@ def test_fixed_grid_counts_missing_predictions(tmp_path, monkeypatch):
     assert len(rows) == 17 and len({row[3] for row in rows}) == 17
     assert rows[0][4:] == (2, 3, 1, 2)
     assert all(row[4:] == (2, 3, 2, 1) for row in rows[1:])
+
+
+def test_two_acoustic_fits_keep_one_graph_and_split_vox_mass(tmp_path, monkeypatch):
+    class Fake:
+        def blend(self, sources):
+            assert {s.graph for s in sources} in ({"full"}, {"full", "vox", "adapt"})
+            views = [s for s in sources if s.graph == "full"]
+            assert {s.root for s in views} == {tmp_path / "en", tmp_path / "scale/en"}
+            assert len({(s.lmwt, s.temperature) for s in views}) == 1
+            assert all(v == 1 for v in sources.values())
+            return {"id": ["word"]}
+
+    @contextmanager
+    def session(*args):
+        yield Fake()
+
+    monkeypatch.setattr(trials.kaldi_fusion, "session", session)
+    rows = list(trials.calibrated(tmp_path / "scale/en", "en", "dev", "full", tmp_path / "en"))
+    assert len({k for k, _ in rows}) == len(rows) == 16
+    assert sum(k.endswith("_vox") for k, _ in rows) == 8
+
+
+def test_bad_calibration_grid_rejected(tmp_path):
+    for opts in (
+        {"companion": "seed"},
+        {"calibrate": "full"},
+        {"calibrate": "direct", "full": True},
+    ):
+        with pytest.raises(ValueError):
+            list(trials.trial(tmp_path, "seed", "zh", "dev", **opts))
