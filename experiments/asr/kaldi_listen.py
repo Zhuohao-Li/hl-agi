@@ -10,9 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from . import (
+    kaldi_compare,
     kaldi_context,
     kaldi_decode,
     kaldi_fusion,
+    kaldi_large,
     kaldi_mbr,
     kaldi_recipe,
     kaldi_rescore,
@@ -22,7 +24,10 @@ from . import (
 from .kaldi_setup import BASE
 
 _UTT = "speaker-000001"
-_MODES = {"en": ("lm3", "books", "direct", "hl"), "zh": ("lm3", "words", "dense", "direct", "hl")}
+_MODES = {
+    "en": ("lm3", "books", "direct", "hl", "ensemble"),
+    "zh": ("lm3", "words", "dense", "direct", "hl", "ensemble"),
+}
 
 
 def _validate(wav):
@@ -67,6 +72,30 @@ def _stage(work, source, wav, lm):
     return graph, work / graphdir / "words.txt"
 
 
+def _ensemble(work, source, lang, wav):
+    _stage(work, source, wav, "direct")
+    kaldi_recipe.features(work, lang, "listen", 1)
+    kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
+    if lang == "en":
+        for part in ("data/lang_books", "data/lang_large"):
+            (work / part).symlink_to((source / part).resolve(strict=True))
+        kaldi_large.rescore(work, "listen")
+        (work.parent / "voxforge").symlink_to((source.parent / "voxforge").resolve(strict=True))
+        kaldi_vox.decode(work, "listen")
+        return kaldi_fusion.predict(work, "listen", large=True)
+
+    for part in ("exp/sat/graph_lm3", "exp/sat/graph_words", "data/lang_lm3", "data/lang_dense"):
+        (work / part).symlink_to((source / part).resolve(strict=True))
+    for graph in ("lm3", "words"):
+        kaldi_decode.decode(work, "sat", graph, "listen", sat=True)
+    kaldi_rescore.rescore(work, "sat", "listen", lm="dense")
+    return kaldi_compare.combine(
+        kaldi_compare.predict(work, lang, "listen", "direct"),
+        kaldi_compare.predict(work, lang, "listen", "words", (15, 0, 0)),
+        kaldi_compare.predict(work, lang, "listen", "dense", (12, -0.5, 0)),
+    )
+
+
 def _heuristic(work, source, lang, wav):
     lm = "dense" if lang == "zh" else "books"
     _stage(work, source, wav, lm)
@@ -89,19 +118,21 @@ def transcribe(lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, tem
     """Decode WAV without creating a transcript or a decode directory in the trained recipe."""
     if lm not in _MODES.get(lang, ()):
         raise ValueError(
-            "Use hl, lm3 or direct for either language, books for English or words/dense for Mandarin"
+            "Use ensemble, hl, lm3 or direct for either language, books for English or words/dense for Mandarin"
         )
     if not all(map(math.isfinite, (lmwt, wip, temperature))) or lmwt <= 0 or temperature <= 0:
         raise ValueError("Expected positive finite lmwt and temperature, and finite wip")
     if not mbr and temperature != 1:
         raise ValueError("--temperature requires --mbr")
-    if lm == "hl" and (mbr or lmwt != 12 or wip != 0):
-        raise ValueError("The hl pipeline uses fixed decoder settings")
+    if lm in ("hl", "ensemble") and (mbr or lmwt != 12 or wip != 0):
+        raise ValueError("Combined systems use fixed decoder settings")
     wav = Path(wav).resolve(strict=True)
     _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
-        if lm == "hl":
+        if lm == "ensemble":
+            rows = _ensemble(work, Path(base) / lang, lang, wav)
+        elif lm == "hl":
             rows = _heuristic(work, Path(base) / lang, lang, wav)
         else:
             graph, word_table = _stage(work, Path(base) / lang, wav, lm)
@@ -128,7 +159,9 @@ def main():
     parser.add_argument("wav", type=Path)
     parser.add_argument("--base", type=Path, default=BASE)
     parser.add_argument(
-        "--lm", choices=("lm3", "books", "direct", "words", "dense", "hl"), default="lm3"
+        "--lm",
+        choices=("lm3", "books", "direct", "words", "dense", "hl", "ensemble"),
+        default="lm3",
     )
     parser.add_argument("--lmwt", type=float, default=12, help="Inverse acoustic scale")
     parser.add_argument("--wip", type=float, default=0, help="Word insertion penalty")

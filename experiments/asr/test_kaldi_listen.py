@@ -160,3 +160,35 @@ def test_fixed_hl_pipeline_reads_only_its_own_lattices(tmp_path, monkeypatch, la
     assert calls == ["mfcc", "lm3"] + (["dense", "words"] if lang == "zh" else ["books", "vox"])
     with pytest.raises(ValueError, match="fixed"):
         demo.transcribe(lang, wav, lm="hl", wip=1)
+
+
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_ensemble_matches_benchmark_choices(tmp_path, monkeypatch, lang):
+    source = tmp_path / lang
+    _recipe(source, "direct")
+    for part in ("exp/sat/graph_lm3", "exp/sat/graph_words", "data/lang_large"):
+        (source / part).mkdir()
+    (tmp_path / "voxforge").mkdir()
+    calls = []
+    monkeypatch.setattr(demo.kaldi_recipe, "features", lambda *a: None)
+    monkeypatch.setattr(demo.kaldi_decode, "decode", lambda r, m, g, s, sat: calls.append(g))
+    monkeypatch.setattr(demo.kaldi_rescore, "rescore", lambda r, m, s, lm: calls.append(lm))
+    monkeypatch.setattr(demo.kaldi_large, "rescore", lambda *a: calls.append("large"))
+    monkeypatch.setattr(demo.kaldi_vox, "decode", lambda *a: calls.append("vox"))
+
+    def fusion(root, split, large):
+        assert large and split == "listen"
+        return {demo._UTT: ["two", "words"]}
+
+    monkeypatch.setattr(demo.kaldi_fusion, "predict", fusion)
+
+    def predict(root, lang, split, lm, params=(12, 0, 0)):
+        assert params == {"direct": (12, 0, 0), "words": (15, 0, 0), "dense": (12, -0.5, 0)}[lm]
+        return {demo._UTT: ["听" if lm == "direct" else "说"]}
+
+    monkeypatch.setattr(demo.kaldi_compare, "predict", predict)
+    out = demo.transcribe(lang, _wav(tmp_path / "sample.wav"), base=tmp_path, lm="ensemble")
+    assert out == ("说" if lang == "zh" else "two words")
+    assert calls == (
+        ["direct", "lm3", "words", "dense"] if lang == "zh" else ["direct", "large", "vox"]
+    )
