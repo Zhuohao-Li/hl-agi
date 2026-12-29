@@ -33,7 +33,18 @@ def palette(images: np.ndarray) -> np.ndarray:
     return np.hstack((edges(images), colors))
 
 
-FEATURES = {"color": color, "edges": edges, "palette": palette}
+def texture(images: np.ndarray) -> np.ndarray:
+    """Describe local contrast with a histogram of eight-neighbor binary patterns."""
+    gray = images.mean(axis=1, dtype=np.float32)
+    center = gray[:, 1:-1, 1:-1]
+    codes = np.zeros_like(center, dtype=np.uint8)
+    for y, x in ((0, 0), (0, 1), (0, 2), (1, 2), (2, 2), (2, 1), (2, 0), (1, 0)):
+        brighter = gray[:, y : y + 30, x : x + 30] > center
+        codes = (codes << 1) | brighter
+    return np.hstack((palette(images), _histogram(codes, 256)))
+
+
+FEATURES = {"color": color, "edges": edges, "palette": palette, "texture": texture}
 
 
 def scores(images: np.ndarray, weights: np.ndarray, variant: str) -> np.ndarray:
