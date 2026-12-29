@@ -40,3 +40,14 @@ def test_published_data_is_paired_and_complete():
                         assert math.hypot(x - tip_x, y - tip_y) == pytest.approx(0.11, abs=2e-6)
                 elif run["terminated"]:
                     assert abs(run["frames"][-1][2]) > 0.2
+
+
+def test_github_preview_matches_the_offline_replay():
+    from xml.etree import ElementTree
+
+    from demos.preview import render
+
+    svg = render()
+    assert OUTPUT.with_name("preview.svg").read_text() == svg
+    texts = ElementTree.fromstring(svg).findall(".//{*}text")
+    assert [t.text for t in texts if t.text.endswith(" cm")] == ["27.37 cm", "0.35 cm"]
