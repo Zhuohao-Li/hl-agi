@@ -10,11 +10,12 @@ import shutil
 import subprocess
 import time
 import wave
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -82,8 +83,8 @@ def _get(url: str) -> tuple[bytes, str | None]:
                 if len(data) > 1_500_000:
                     raise ValueError("Unexpectedly large ASR response")
                 return data, response.headers.get("X-Revision")
-        except (URLError, TimeoutError):
-            if attempt == 2:
+        except (URLError, TimeoutError) as exc:
+            if attempt == 2 or (isinstance(exc, HTTPError) and exc.code == 429):
                 raise
             time.sleep(2**attempt)
     raise AssertionError("unreachable")
@@ -100,19 +101,33 @@ def _decode(src: Path, dst: Path) -> None:
 
 
 def _fetch(directory: Path, item: tuple[str, int]) -> None:
-    lang, index = item
+    _fetch_batch(directory, [item])
+
+
+def _fetch_batch(directory: Path, items: Manifest) -> None:
+    """Fetch a single metadata page and download only the selected audio rows."""
+    lang, index = items[0]
     dataset, config, revision, total = SOURCES[lang]
-    path = directory / f"{lang}-{index:04d}.wav"
+    length = items[-1][1] - index + 1
+    if length > 100 or any(key != lang or not index <= i < index + length for key, i in items):
+        raise ValueError("Rows must fit in one metadata page from one dataset")
     query = urlencode(
-        {"dataset": dataset, "config": config, "split": "test", "offset": index, "length": 1}
+        {"dataset": dataset, "config": config, "split": "test", "offset": index, "length": length}
     )
     data, actual = _get(f"{SERVER}/rows?{query}")
     if actual != revision:
         raise ValueError(f"Unexpected {dataset} revision: {actual}")
     page = json.loads(data)
-    if page["num_rows_total"] != total or page["rows"][0]["row_idx"] != index:
+    rows = {entry["row_idx"]: entry["row"] for entry in page["rows"]}
+    if page["num_rows_total"] != total or any(i not in rows for _, i in items):
         raise ValueError(f"Unexpected test split for {dataset}")
-    row = page["rows"][0]["row"]
+    for _, i in items:
+        _save_row(directory, lang, i, rows[i])
+
+
+def _save_row(directory: Path, lang: str, index: int, row: dict) -> None:
+    dataset, config, revision, _ = SOURCES[lang]
+    path = directory / f"{lang}-{index:04d}.wav"
     # The rows endpoint returns short-lived signed URLs. Never persist the signature.
     url = row["audio"][0]["src"]
     prefix = f"{SERVER}/cached-assets/{dataset}/--/{revision}/--/{config}/test/{index}/"
@@ -131,7 +146,17 @@ def _fetch(directory: Path, item: tuple[str, int]) -> None:
     path.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
 
 
-def _prepare(cache: Path, manifest: Manifest, digest: str) -> None:
+def _download(directory: Path, manifest: Manifest) -> None:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda item: _fetch(directory, item), manifest))
+
+
+def _prepare(
+    cache: Path,
+    manifest: Manifest,
+    digest: str,
+    download: Callable[[Path, Manifest], None] = _download,
+) -> None:
     try:
         _verify(cache, manifest, digest)
         return
@@ -140,8 +165,7 @@ def _prepare(cache: Path, manifest: Manifest, digest: str) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=cache) as temp:
         work = Path(temp)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(lambda item: _fetch(work, item), manifest))
+        download(work, manifest)
         for wav, *_ in _verify(work, manifest, digest):
             for file in (wav, wav.with_suffix(".json")):
                 file.replace(cache / file.name)
