@@ -8,6 +8,7 @@ import numpy as np
 
 from .acoustic import read_wav
 from .align import align
+from .g2p import supplement_english
 from .pronounce import lexicon
 from .speech import CACHE, D, Emissions, Speech, frames, tokens
 
@@ -43,14 +44,22 @@ def fit_round(examples, states, model=None):
     return mean.astype("f"), np.maximum(0.15, var).astype("f")
 
 
-def training_data(rows, lang):
+def training_data(rows, lang, supplement=False):
+    if supplement and lang != "en":
+        raise ValueError("Pronunciation supplementation is only available for English")
     utterances = [(path, tokens(text, lang)) for path, text, *_ in rows]
     counts = Counter(itertools.chain.from_iterable(words for _, words in utterances))
     lex = lexicon(sorted(counts), lang)
+    # Guesses help align speech, but only exact words are exported to the decoder.
+    vocabulary = sorted(lex)
+    if supplement:
+        lex.update(supplement_english(counts.keys() - lex.keys()))
     phones = sorted({p for seq in lex.values() for p in seq})
     ids = {phone: i for i, phone in enumerate(phones)}
-    entries = [(word, tuple(ids[p] for p in lex[word]), counts[word]) for word in sorted(lex)]
-    table = {word: tuple(3 * p + j for p in seq for j in (1, 2, 3)) for word, seq, _ in entries}
+    entries = [(word, tuple(ids[p] for p in lex[word]), counts[word]) for word in vocabulary]
+    table = {
+        word: tuple(3 * ids[p] + j for p in seq for j in (1, 2, 3)) for word, seq in lex.items()
+    }
     examples = []
     for path, words in utterances:
         if not words or any(t not in table for t in words):
@@ -62,8 +71,8 @@ def training_data(rows, lang):
     return phones, entries, examples
 
 
-def fit(rows, lang, rounds=8):
-    phones, entries, examples = training_data(rows, lang)
+def fit(rows, lang, rounds=8, supplement=False):
+    phones, entries, examples = training_data(rows, lang, supplement=supplement)
     print(
         f"{lang} aligned utterances {len(examples)}/{len(rows)}, {len(entries)} spellings",
         flush=True,
@@ -81,7 +90,12 @@ def fit(rows, lang, rounds=8):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lang", choices=("zh", "en"))
+    parser.add_argument(
+        "--supplement", action="store_true", help="Guess missing English training pronunciations"
+    )
     args = parser.parse_args()
+    if args.supplement and args.lang != "en":
+        parser.error("--supplement requires en")
     if args.lang == "en":
         from .libri_train import records
     else:
@@ -93,8 +107,9 @@ def main():
     train = [r for r in rows if r[2] != dev_speaker]
     held = [r for r in rows if r[2] == dev_speaker][:12]
     print(f"{len(train)} training, {len(held)} tuning with held speaker {dev_speaker}", flush=True)
-    for step, model in fit(train, args.lang):
-        out = CACHE / f"{args.lang}-{step}.hls"
+    name = "en-plus" if args.supplement else args.lang
+    for step, model in fit(train, args.lang, supplement=args.supplement):
+        out = CACHE / f"{name}-{step}.hls"
         out.write_bytes(model.dump())
         print(step, out.name, out.stat().st_size, flush=True)
 
