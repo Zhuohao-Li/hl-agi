@@ -1,0 +1,122 @@
+"""Transcribe one 16 kHz mono PCM16 WAV with a local Kaldi SAT model."""
+
+import argparse
+import math
+import os
+import subprocess
+import sys
+import wave
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
+
+from . import kaldi_decode, kaldi_mbr, kaldi_recipe, kaldi_rescore, kaldi_score
+from .kaldi_setup import BASE
+
+_UTT = "speaker-000001"
+_MODES = {"en": ("lm3", "books", "direct"), "zh": ("lm3", "words", "dense", "direct")}
+
+
+def _validate(wav):
+    try:
+        with wave.open(str(wav), "rb") as f:
+            if f.getparams()[:3] != (1, 2, 16000) or f.getcomptype() != "NONE":
+                raise ValueError("Expected a mono 16 kHz PCM16 WAV")
+            if f.getnframes() == 0:
+                raise ValueError("Empty WAV")
+            f.setpos(f.getnframes() - 1)
+            if len(f.readframes(1)) != 2:
+                raise ValueError("Truncated WAV")
+    except (wave.Error, EOFError) as exc:
+        raise ValueError("Expected a mono 16 kHz PCM16 WAV") from exc
+
+
+def _stage(work, source, wav, lm):
+    """Share only recipe/model inputs. All feature and decoder outputs are private."""
+    graph = "lm3" if lm in kaldi_rescore.LMS else lm
+    model = Path("exp/sat")
+    graphdir = model / f"graph_{graph}"
+    if not (source / graphdir / "HCLG.fst").is_file():
+        raise FileNotFoundError(f"Missing trained decoding graph: {source / graphdir}")
+    (work / model).mkdir(parents=True)
+    data = work / "data/listen"
+    data.mkdir(parents=True)
+    inputs = [Path(p) for p in ("path.sh", "utils", "steps", "conf")]
+    inputs.extend(
+        model / p
+        for p in ("tree", "final.mdl", "final.alimdl", "final.mat", "splice_opts", "cmvn_opts")
+    )
+    inputs.append(graphdir)
+    if lm in kaldi_rescore.LMS:
+        inputs.extend((Path("data/lang_lm3"), Path(f"data/lang_{lm}")))
+    for part in inputs:
+        (work / part).symlink_to((source / part).resolve(strict=True))
+    # Keep user filenames, including spaces or shell metacharacters, out of recipe commands.
+    (work / "input.wav").symlink_to(wav)
+    (data / "wav.scp").write_text(f"{_UTT} input.wav\n")
+    (data / "utt2spk").write_text(f"{_UTT} speaker\n")
+    (data / "spk2utt").write_text(f"speaker {_UTT}\n")
+    return graph, work / graphdir / "words.txt"
+
+
+def transcribe(lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, temperature=1):
+    """Decode WAV without creating a transcript or a decode directory in the trained recipe."""
+    if lm not in _MODES.get(lang, ()):
+        raise ValueError(
+            "Use lm3 or direct for either language, books for English or words/dense for Mandarin"
+        )
+    if not all(map(math.isfinite, (lmwt, wip, temperature))) or lmwt <= 0 or temperature <= 0:
+        raise ValueError("Expected positive finite lmwt and temperature, and finite wip")
+    if not mbr and temperature != 1:
+        raise ValueError("--temperature requires --mbr")
+    wav = Path(wav).resolve(strict=True)
+    _validate(wav)
+    with TemporaryDirectory(prefix="kaldi-listen-") as temp:
+        work = Path(temp)
+        graph, word_table = _stage(work, Path(base) / lang, wav, lm)
+        kaldi_recipe.features(work, lang, "listen", 1)
+        hyp = kaldi_decode.decode(work, "sat", graph, "listen", sat=True, lmwt=lmwt, wip=wip)
+        directory = hyp.parent
+        if lm in kaldi_rescore.LMS:
+            directory = kaldi_rescore.rescore(work, "sat", "listen", lm=lm)
+            if not mbr:
+                hyp = kaldi_decode.decode(work, "sat", lm, "listen", reuse=True, lmwt=lmwt, wip=wip)
+        if mbr:
+            hyp = kaldi_mbr.decode(directory, lmwt=lmwt, wip=wip, temperature=temperature)
+        rows = kaldi_score.transcripts(word_table, hyp)
+        if set(rows) != {_UTT}:
+            raise ValueError("Expected exactly one listen hypothesis")
+        return ("" if lang == "zh" else " ").join(rows[_UTT])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lang", choices=("zh", "en"))
+    parser.add_argument("wav", type=Path)
+    parser.add_argument("--base", type=Path, default=BASE)
+    parser.add_argument("--lm", choices=("lm3", "books", "direct", "words", "dense"), default="lm3")
+    parser.add_argument("--lmwt", type=float, default=12, help="Inverse acoustic scale")
+    parser.add_argument("--wip", type=float, default=0, help="Word insertion penalty")
+    parser.add_argument("--mbr", action="store_true", help="Minimum Bayes risk decoding")
+    parser.add_argument("--temperature", type=float, default=1, help="MBR posterior temperature")
+    args = parser.parse_args()
+    # Only the CLI redirects inherited descriptors. Keep recipe diagnostics on failure.
+    with TemporaryFile() as log:
+        stdout, stderr = os.dup(1), os.dup(2)
+        try:
+            try:
+                os.dup2(log.fileno(), 1)
+                os.dup2(log.fileno(), 2)
+                text = transcribe(**vars(args))
+            finally:
+                for original, fd in ((stdout, 1), (stderr, 2)):
+                    os.dup2(original, fd)
+                    os.close(original)
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            log.seek(0)
+            sys.stderr.write(log.read().decode(errors="replace"))
+            parser.error(str(exc))
+    print(text)
+
+
+if __name__ == "__main__":
+    main()
