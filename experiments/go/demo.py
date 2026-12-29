@@ -10,6 +10,11 @@ from itertools import product
 from pathlib import Path
 from urllib.request import urlopen
 
+if __package__:
+    from .board import PASS, SIZE, area_margin, render, replay
+else:  # Also support running the file directly from a checkout.
+    from board import PASS, SIZE, area_margin, render, replay
+
 REVISION = "e474aa969ba603e232554e2f2ac97b1f5824fb5d"
 CACHE = Path(__file__).resolve().parents[2] / ".cache" / "go"
 ARCHIVES = {
@@ -19,8 +24,6 @@ ARCHIVES = {
     ("6.3", "endpoint"): "b78a017da06585bde74d9692df314bfcb22dff73c6ceedc0d592cf7ef1eba84a",
 }
 RIVALS = ("pachi", "gnu", "kata")
-SIZE = 19
-PASS = SIZE * SIZE
 
 
 def archive(version, stage, directory=CACHE):
@@ -56,7 +59,10 @@ def outcome(row):
 def opening(moves):
     if not moves:
         return "missing"
-    y, x = divmod(int(moves.partition(" ")[0]), SIZE)
+    point = int(moves.partition(" ")[0])
+    if point == PASS:
+        return "pass"
+    y, x = divmod(point, SIZE)
     # Treat rotations and reflections of the same corner move as equivalent.
     a, b = sorted((min(1 + y, SIZE - y), min(1 + x, SIZE - x)))
     return f"{a}-{b}"
@@ -89,12 +95,71 @@ def summarize(rows):
     print("  First move as black:", ", ".join(f"{k}: {n}" for k, n in starts.most_common()))
 
 
+def verify_all(rows):
+    counts = Counter()
+    for row in rows:
+        moves = list(map(int, row["moves"].split()))
+        board, _ = replay(moves)
+        if moves[-2:] == [PASS, PASS]:
+            if area_margin(board) != float(row["diff"]):
+                raise ValueError(f"Area mismatch: {row['rival']} {row['seed']} {row['side']}")
+            counts["scored"] += 1
+        elif row["diff"] or row["peer_diff"]:
+            raise ValueError("Incomplete game has a recorded margin")
+        else:
+            counts["partial" if moves else "empty"] += 1
+    return counts
+
+
+def show_position(row, ply):
+    moves = list(map(int, row["moves"].split()))
+    if not moves:
+        raise ValueError("No moves recorded for this game")
+    n = len(moves) if ply == "end" else int(ply)
+    if not 0 <= n <= len(moves):
+        raise ValueError(f"Choose a ply from 0 to {len(moves)} or 'end'")
+    board, captures = replay(moves[:n])
+    print(f"Seed {row['seed']} vs {row['rival']} as {row['side']} | ply {n}/{len(moves)}")
+    print(render(board))
+    print(f"Captured by B: {captures['B']}  W: {captures['W']}")
+    if n == len(moves) and moves[-2:] == [PASS, PASS]:
+        print(f"Area B - W after komi: {area_margin(board):+.1f} | recorded: {row['diff']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-all", action="store_true", help="Replay and score all games")
+    mode.add_argument("--ply", help="Show the position after this many moves, or 'end'")
+    game = parser.add_argument_group("game selection for --ply")
+    game.add_argument("--version", choices=["6.2", "6.3"], default="6.3")
+    game.add_argument("--stage", choices=["cold", "endpoint"], default="endpoint")
+    game.add_argument("--rival", choices=RIVALS, default="pachi")
+    game.add_argument("--seed", default="789692860")
+    game.add_argument("--side", choices=["B", "W"], default="B")
+    args = parser.parse_args()
+    if args.ply is not None:
+        for row in archive(args.version, args.stage):
+            if (row["rival"], row["seed"], row["side"]) == (args.rival, args.seed, args.side):
+                try:
+                    show_position(row, args.ply)
+                except ValueError as error:
+                    parser.error(str(error))
+                return
+        parser.error("No matching game")
+
+    counts = Counter()
     for version, stage in ARCHIVES:
         print(version, stage)
-        summarize(archive(version, stage))
+        rows = archive(version, stage)
+        summarize(rows)
+        if args.verify_all:
+            counts.update(verify_all(rows))
+    if args.verify_all:
+        print(
+            f"Area scores verified: {counts['scored']}  "
+            f"Partial games replayed: {counts['partial']}  Empty records: {counts['empty']}"
+        )
 
 
 if __name__ == "__main__":
