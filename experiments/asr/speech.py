@@ -8,6 +8,7 @@ import numpy as np
 
 from .acoustic import RATE, read_wav
 from .decode import decode
+from .mixture import Mixture
 
 CACHE = Path(__file__).resolve().parents[2] / ".cache" / "asr"
 D = 39
@@ -102,7 +103,7 @@ class Emissions:
 
 
 class Speech:
-    def __init__(self, lang, phones, entries, mean, variance):
+    def __init__(self, lang, phones, entries, mean=None, variance=None, *, mixture=None):
         self.lang = lang
         self.phones = phones
         self.entries = entries  # spelling, sequence of phone IDs, training count
@@ -111,7 +112,12 @@ class Speech:
         self.prior = np.log(counts.sum() / counts)
         self.mean = mean
         self.variance = variance
-        self.emissions = Emissions(mean, variance)
+        if mixture is not None:
+            if mixture.d != D or mixture.s != 1 + 3 * len(phones):
+                raise ValueError("Mixture and phone inventory differ")
+            self.emissions = mixture
+        else:
+            self.emissions = Emissions(mean, variance)
 
     def predict(self, x, insertion=15.0, lm=3.0):
         ids = decode(self.emissions(x), self.words, insertion + lm * self.prior)
@@ -124,28 +130,39 @@ class Speech:
     def dump(self):
         # One byte per mean and log variance. Word pronunciations use one
         # byte per phone, with the training lexicon compressed losslessly.
-        mq = np.rint(self.mean * 40).clip(-127, 127).astype(np.int8)
-        vq = np.rint(np.log(self.variance) * 48).clip(-127, 127).astype(np.int8)
         out = bytearray(self.lang.encode() + bytes([len(self.phones)]))
-        out.extend(mq.tobytes())
-        out.extend(vq.tobytes())
+        if isinstance(self.emissions, Mixture):
+            header = b"HLG1"
+            raw = self.emissions.dump()
+            out.extend(len(raw).to_bytes(4, "little") + raw)
+        else:
+            header = b"HLS1"
+            mq = np.rint(self.mean * 40).clip(-127, 127).astype(np.int8)
+            vq = np.rint(np.log(self.variance) * 48).clip(-127, 127).astype(np.int8)
+            out.extend(mq.tobytes())
+            out.extend(vq.tobytes())
         for word, pronunciation, count in self.entries:
             out.extend(word.encode() + b"\0")
             out.extend(
                 count.to_bytes(4, "little") + bytes([len(pronunciation)]) + bytes(pronunciation)
             )
-        return b"HLS1" + zlib.compress(out, 9)
+        return header + zlib.compress(out, 9)
 
     @classmethod
     def load(cls, data):
-        if not data.startswith(b"HLS1"):
+        if not data.startswith((b"HLS1", b"HLG1")):
             raise ValueError("Expected a compact speech model")
         raw = zlib.decompress(data[4:])
         lang, n = raw[:2].decode(), raw[2]
-        size = (1 + n * 3) * D
-        params = np.frombuffer(raw, dtype=np.int8, offset=3, count=2 * size).reshape(2, -1, D)
-        mean, variance = params[0].astype("f") / 40, np.exp(params[1].astype("f") / 48)
-        pos = 3 + 2 * size
+        mixture = mean = variance = None
+        if data.startswith(b"HLG1"):
+            pos = 7 + int.from_bytes(raw[3:7], "little")
+            mixture = Mixture.load(raw[7:pos])
+        else:
+            size = (1 + n * 3) * D
+            params = np.frombuffer(raw, dtype=np.int8, offset=3, count=2 * size).reshape(2, -1, D)
+            mean, variance = params[0].astype("f") / 40, np.exp(params[1].astype("f") / 48)
+            pos = 3 + 2 * size
         entries = []
         while pos < len(raw):
             end = raw.index(b"\0", pos)
@@ -157,4 +174,4 @@ class Speech:
                 raise ValueError("Invalid word entry")
             entries.append((word, seq, count))
             pos += len(seq)
-        return cls(lang, range(n), entries, mean, variance)
+        return cls(lang, range(n), entries, mean, variance, mixture=mixture)
