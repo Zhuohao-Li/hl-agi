@@ -72,3 +72,20 @@ def test_every_grid_point_was_scored_on_dev_only():
         for point in GRID
     }
     assert all(int(r["reference"]) == {"zh": 188, "en": 501}[r["lang"]] for r in grid)
+
+
+def test_new_audio_confirmed_with_isolated_adaptation():
+    rows = read("kaldi-check")
+    assert len(keyed(rows)) == 80
+    for part in ("dev", "holdout", "fresh"):
+        assert keyed(rows).keys().isdisjoint(keyed(read(f"kaldi-{part}")))
+    for lang, key, expected in [
+        ("zh", "direct_vote", (590, 190, 171)),
+        ("en", "large_fused", (867, 278, 198)),
+    ]:
+        selected = [r for r in rows if r["lang"] == lang]
+        assert len(selected) == 40
+        assert (
+            tuple(sum(int(row[col]) for row in selected) for col in ("reference", "sat", key))
+            == expected
+        )
