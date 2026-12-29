@@ -7,6 +7,10 @@ from .landing import reflect
 from .precision import Precision
 
 
+def leaving_wall(x: float, dx: float) -> bool:
+    return (x < 9 and 0 < dx < 3) or (x > 74 and -3 < dx < 0)
+
+
 class Edge(Precision):
     """Tighten the interception window and protect late course corrections."""
 
@@ -18,8 +22,7 @@ class Edge(Precision):
         x, y = ball
         old_x, old_y = detect_ball(obs[-2])  # A valid intercept requires both samples.
         dx = x - old_x
-        leaving_wall = (x < 9 and 0 < dx < 3) or (x > 74 and -3 < dx < 0)
-        if leaving_wall and 66 < y < 70 and y - old_y > 4.5:
+        if leaving_wall(x, dx) and 66 < y < 70 and y - old_y > 4.5:
             target = reflect(x + copysign(4.2, dx) * remaining)
             tolerance = min(tolerance, 3.5)
         return target, tolerance

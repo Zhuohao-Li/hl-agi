@@ -40,7 +40,9 @@ class Precision(Landing):
         # only part of that distance before impact. Account for partial carry
         # from the previous command and permit smaller final corrections.
         carry = self.direction * min(6.5, 2 + 10 * remaining)
-        error = target - (paddle + carry) + self.offset(step, remaining)
+        error, tolerance = self.correct(
+            obs, ball, target - (paddle + carry), remaining, tolerance, step
+        )
         if abs(error) < tolerance:
             self.direction = 0
             return NOOP
@@ -49,6 +51,9 @@ class Precision(Landing):
 
     def aim(self, obs, ball, target, remaining, tolerance):
         return target, tolerance
+
+    def correct(self, obs, ball, error, remaining, tolerance, step):
+        return error + self.offset(step, remaining), tolerance
 
     def offset(self, step: int, remaining: float) -> int:
         # Vary the contact point after several returns without visible progress.

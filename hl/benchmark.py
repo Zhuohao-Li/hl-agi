@@ -15,6 +15,7 @@ from .chase import Chase
 from .core import Episode, Policy, Start, evaluate
 from .edge import Edge
 from .landing import Landing
+from .narrow import Narrow
 from .precision import Precision
 
 
@@ -34,6 +35,7 @@ TASKS = {
             "landing": Landing,
             "precision": Precision,
             "edge": Edge,
+            "narrow": Narrow,
             "reference": breakout.reference,
         },
     ),
