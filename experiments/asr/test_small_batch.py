@@ -74,3 +74,24 @@ def test_batch_validates_all_inputs_and_outputs(tmp_path, monkeypatch):
     monkeypatch.setattr(kaldi_listen, "_ensemble", lambda *a, **kw: {kaldi_listen._UTT: []})
     with pytest.raises(ValueError, match="each recording"):
         kaldi_listen.transcribe_batch("en", [first, second], lm="compact")
+
+
+def test_basis_is_for_isolated_audio_only(tmp_path, monkeypatch):
+    root = tmp_path / small_run.ROOTS["en"]
+    _recipe(root, "direct")
+    (root / "data/lang_fourgram").mkdir()
+    (root / "exp/sat/graph_direct/basis.mat").touch()
+    options = []
+    monkeypatch.setattr(kaldi_listen.kaldi_recipe, "features", lambda *args: None)
+    monkeypatch.setattr(kaldi_listen.kaldi_decode, "decode", lambda *args, **kw: options.append(kw))
+    monkeypatch.setattr(
+        kaldi_listen.kaldi_full,
+        "gated",
+        lambda root, split: {
+            r.split()[0]: [] for r in (root / "data/listen/utt2spk").read_text().splitlines()
+        },
+    )
+    a, b = _wav(tmp_path / "a.wav"), _wav(tmp_path / "b.wav")
+    for wavs in ([a], [a, b]):
+        kaldi_listen.transcribe_batch("en", wavs, base=tmp_path, lm="compact")
+    assert options == [{"sat": True, "basis": True}, {"sat": True}]

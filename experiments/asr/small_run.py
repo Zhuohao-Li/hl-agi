@@ -39,13 +39,16 @@ def _key(app):
 
 
 def _graph(name, work, seeds, bin_dir):
-    from . import kaldi_setup, small_acoustic, small_graph
+    from . import kaldi_setup, small_acoustic, small_adapt, small_graph
 
     root = work / "kaldi" / ROOTS[name]
     lang = "en" if name == "en" else "zh"
     kaldi_setup.configure(root, lang, work / "recipes", bin_dir)
     small_acoustic.unpack((seeds / "acoustic" / f"{name}.sat").read_bytes(), root / "exp/sat")
     small_graph.unpack(seeds / f"{lang}_graph", root, bin_dir)
+    basis = seeds / "acoustic" / f"{name}.basis"
+    if basis.is_file():
+        small_adapt.unpack(basis.read_bytes(), root / "exp/sat/graph_direct/basis.mat")
 
 
 def prepare(app, work, langs, bin_dir, jobs=1):
@@ -53,6 +56,7 @@ def prepare(app, work, langs, bin_dir, jobs=1):
     from . import small_en, small_zh
 
     names = [name for lang in langs for name in LANGUAGES[lang]]
+    models = {f"acoustic/{name}.{kind}" for name in names for kind in ("sat", "basis")}
     work.mkdir(parents=True)
     with TemporaryDirectory(dir=work) as tmp:
         seeds = Path(tmp)
@@ -62,9 +66,7 @@ def prepare(app, work, langs, bin_dir, jobs=1):
                     path = Path(archive.extract(item, work))
                     if "/wsj/s5/" in item:
                         path.chmod(0o755)
-                elif item in {f"acoustic/{n}.sat" for n in names} or item.startswith(
-                    tuple(f"{lang}_" for lang in langs)
-                ):
+                elif item in models or item.startswith(tuple(f"{lang}_" for lang in langs)):
                     archive.extract(item, tmp)
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             tasks = [pool.submit(_graph, n, work, seeds, bin_dir) for n in names]

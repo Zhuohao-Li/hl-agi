@@ -17,6 +17,8 @@ def _assets(path):
         "recipes/egs/librispeech/s5/conf/mfcc.conf",
         "acoustic/en.sat",
         "acoustic/zh.sat",
+        "acoustic/zh.basis",
+        "acoustic/tree.basis",
         "acoustic/tree.sat",
         "zh_graph/graph.xz",
         "en_graph/graph.xz",
@@ -86,6 +88,7 @@ def test_build_both_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd):
         assert os.access(work / "recipes/egs/wsj/s5/utils/mkgraph.sh", os.X_OK)
         assert (seeds / "zh_graph/graph.xz").exists()
         assert (seeds / f"acoustic/{name}.sat").exists()
+        assert (seeds / f"acoustic/{name}.basis").exists()
         seen.append(name)
 
     def lm(source, root, bin_dir):
@@ -122,3 +125,22 @@ def test_failing_recipe_replays_diagnostics(capfd):
         os.write(2, b"missing graph input\n")
         raise ValueError("failed")
     assert "missing graph input" in capfd.readouterr().err
+
+
+def test_speaker_basis_comes_from_matching_training_run(tmp_path, monkeypatch):
+    from experiments.asr import small_adapt
+
+    monkeypatch.setattr(small_bundle, "BASE", tmp_path)
+    origin = tmp_path / "deep/en/exp/sat"
+    expanded = tmp_path / small_run.ROOTS["en"] / "exp/sat"
+    for sat in (origin, expanded):
+        sat.mkdir(parents=True)
+        (sat / ".complete").write_text("training digest")
+    monkeypatch.setattr(small_adapt, "pack", lambda sat: (sat / "trans.1").read_bytes())
+    (origin / "trans.1").write_bytes(b"adapt")
+    assets = _assets(tmp_path / "assets")
+    small_bundle._pack_speaker(assets, "en")
+    assert (assets / "acoustic/en.basis").read_bytes() == b"adapt"
+    (origin / ".complete").write_text("other training set")
+    with pytest.raises(ValueError, match="Training transforms"):
+        small_bundle._pack_speaker(assets, "en")

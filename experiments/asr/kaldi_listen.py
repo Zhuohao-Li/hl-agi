@@ -107,9 +107,16 @@ def _stage(work, source, recordings, lm):
 
 
 def _ensemble(work, source, lang, recordings, *, mode="ensemble", voxforge=None, cache=None):
+    def search(root):
+        # With more audio the full affine transform can use the shared statistics.
+        options = {}
+        if len(recordings) == 1 and (root / "exp/sat/graph_direct/basis.mat").is_file():
+            options["basis"] = True
+        kaldi_decode.decode(root, "sat", "direct", "listen", sat=True, **options)
+
     _stage(work, source, recordings, "direct")
     kaldi_recipe.features(work, lang, "listen", 1)
-    kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
+    search(work)
     if mode in ("charlm", "blend"):
         (work / kaldi_charlm.OLD).symlink_to((source / kaldi_charlm.OLD).resolve(strict=True))
         if mode == "blend":
@@ -119,7 +126,7 @@ def _ensemble(work, source, lang, recordings, *, mode="ensemble", voxforge=None,
             (other / kaldi_charlm.OLD).symlink_to((tree / kaldi_charlm.OLD).resolve(strict=True))
             for part in ("data/listen/feats.scp", "data/listen/cmvn.scp"):
                 (other / part).symlink_to((work / part).resolve(strict=True))
-            kaldi_decode.decode(other, "sat", "direct", "listen", sat=True)
+            search(other)
             return kaldi_charlm.blend(work, other, "listen", cache)
         return kaldi_charlm.predict(work, "listen", cache)
     if mode == "gated":

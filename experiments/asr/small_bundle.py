@@ -12,6 +12,7 @@ MODULES = (
     *kaldi_pack.MODULES,
     "kaldi_lm",
     "small_acoustic",
+    "small_adapt",
     "small_en",
     "small_graph",
     "small_graph_en",
@@ -38,7 +39,18 @@ def _write(app, assets):
     return small_run.sizes(app)
 
 
-def build(output, english_bytes):
+def _pack_speaker(assets, name):
+    from . import small_adapt
+
+    # The expanded English graph copies the model but not the training archives.
+    source = BASE / ("deep/en" if name == "en" else small_run.ROOTS[name]) / "exp/sat"
+    model = BASE / small_run.ROOTS[name] / "exp/sat"
+    if (source / ".complete").read_bytes() != (model / ".complete").read_bytes():
+        raise ValueError("Training transforms do not match this acoustic model")
+    (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
+
+
+def build(output, english_bytes, *, adapted=True):
     from . import small_en, small_graph, small_zh
 
     if output.suffix != ".pyz" or output.is_symlink():
@@ -51,6 +63,8 @@ def build(output, english_bytes):
         for name, folder in small_run.ROOTS.items():
             data = small_acoustic.pack(BASE / folder / "exp/sat")
             (assets / "acoustic" / f"{name}.sat").write_bytes(data)
+            if adapted:
+                _pack_speaker(assets, name)
         for lang, codec in (("zh", small_zh), ("en", small_en)):
             root = BASE / small_run.ROOTS[lang]
             small_graph.pack(root, assets / f"{lang}_graph")
@@ -66,6 +80,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--english-bytes", type=int, default=47_500_000)
+    parser.add_argument("--no-basis", action="store_true", help="Omit short-clip speaker bases")
     args = parser.parse_args()
-    sizes = build(args.output, args.english_bytes)
+    sizes = build(args.output, args.english_bytes, adapted=not args.no_basis)
     print(dict(sizes), sizes.total(), "bytes")
