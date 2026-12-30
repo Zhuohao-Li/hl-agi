@@ -53,11 +53,18 @@ def test_reject_nonpositive_count(count):
         select("en", ids, set(), count=count)
 
 
-def test_reject_duplicate_original_id_even_with_enough_unique_clips():
-    ids = {f"u{i}": f"9-1-{i:04d}" for i in range(24)}
-    ids["duplicate"] = ids["u23"]
+@pytest.mark.parametrize("excluded", [set(), {"9-1-0024"}])
+def test_reject_duplicate_original_id_even_with_enough_unique_clips(excluded):
+    ids = {f"u{i}": f"9-1-{i:04d}" for i in range(25)}
+    ids["duplicate"] = ids["u24"]
     with pytest.raises(ValueError):
-        select("en", ids, set())
+        select("en", ids, excluded)
+
+
+def test_reject_empty_selection_after_exclusion():
+    ids = {f"u{i}": f"9-1-{i:04d}" for i in range(24)}
+    with pytest.raises(ValueError):
+        select("en", ids, set(ids.values()))
 
 
 def test_reject_short_speaker_after_exclusion_even_if_total_is_sufficient():
