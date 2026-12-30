@@ -88,3 +88,20 @@ def test_bundle_allocation_requires_both_steps(tmp_path):
     for args in [(185, None, None), (0, 420, None), (185, 420, 15)]:
         with pytest.raises(ValueError, match="Lattice"):
             small_bundle._precision("english", *args, "lattice")
+
+
+def test_full_shrink_is_an_encoder_option(tmp_path):
+    src = _synthetic(tmp_path / "src", 40)
+    previous = codec.pack(src, 172, 420)
+    assert previous == codec.pack(src, 172, 420, full_shrink=False)
+    updated = codec.pack(src, 172, 420, full_shrink=True)
+    config = small_bundle._precision("english", 172, 420, None, "wiener")
+    assert updated == small_bundle._acoustic("en", src, None, config)
+    assert updated != previous
+    assert updated == codec.pack(src, 172, 420, full_shrink=True)
+    assert updated.startswith(b"GMC4")
+    sat.unpack(updated, tmp_path / "restored")
+    before = sat._load(src)
+    after = sat._load(tmp_path / "restored")
+    assert after[1:3] == before[1:3]
+    assert all(np.all(np.isfinite(x)) for x in after[5:])

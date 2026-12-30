@@ -130,14 +130,14 @@ def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False, c
     (graph / "syntax.bin").write_bytes(table)
 
 
-_CODECS = ("relative", "centroid", "lattice", "predictive", "e8")
+_CODECS = ("relative", "centroid", "lattice", "wiener", "predictive", "e8")
 
 
 def _precision(language, step, si_step, bits, codec):
     """Validate all quantizers before opening training assets."""
     if codec not in _CODECS:
         raise ValueError(f"Unknown {language} acoustic codec")
-    if codec in ("centroid", "lattice"):
+    if codec in ("centroid", "lattice", "wiener"):
         if bits is not None:
             raise ValueError(f"{codec.title()} coding uses its own log weight grid")
         if any(type(v) is not int or not 10 <= v <= 2000 for v in (step, si_step)):
@@ -176,10 +176,10 @@ def _acoustic(name, sat, fit, precision):
     if precision is None:
         return small_acoustic.pack(sat)
     codec, step, si_step, bits = precision
-    if codec == "lattice":
+    if codec in ("lattice", "wiener"):
         from . import small_lattice
 
-        return small_lattice.pack(sat, step, si_step)
+        return small_lattice.pack(sat, step, si_step, full_shrink=codec == "wiener")
     if codec == "centroid":
         from . import small_centroids
 
@@ -415,7 +415,11 @@ if __name__ == "__main__":
             f"--{language}-codec",
             choices=_CODECS,
             default="relative",
-            help="Centroid and lattice require both steps. Predictive and E8 use 15-bit weights. E8 requires even steps.",
+            help=(
+                "Centroid, lattice and wiener require both steps. Wiener applies full shrinkage "
+                "to the lattice coefficients. Predictive and E8 use 15-bit weights. "
+                "E8 requires even steps."
+            ),
         )
         parser.add_argument(
             f"--{language}-step",

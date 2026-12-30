@@ -156,7 +156,7 @@ def _correction(x, pred, weights, counts, step, *, axes=None):
     return result if decode else (codes, axes)
 
 
-def pack(sat, step=185, correction=420):
+def pack(sat, step=185, correction=420, *, full_shrink=False):
     """Encode a topology-compatible GMM pair from a local exp/sat directory."""
     sat, header, raw, first_w, second_w, first, second = c._load(sat)
     counts = np.frombuffer(raw, "u1,<i4")["f1"].astype("i4")
@@ -169,6 +169,11 @@ def pack(sat, step=185, correction=420):
     logweights = np.rint(-8 * np.log(w)).clip(0, 255).astype("u1")
     weights = base._normalize(logweights.astype("u2") * 2, counts)
     frame = _frame(first.astype("f8"), counts)
+    if full_shrink:
+        # The decoder applies a 0.6 noise multiplier. Scaling the transmitted
+        # prior variance by the same factor restores the full Wiener estimate
+        # without changing the GMC4 stream format or its original reader.
+        frame = frame[0], (0.6 * frame[1]).astype("<f4", copy=False)
     restored, qa = _primary(first, counts, weights, step, frame)
     _, coef = base._predict(restored, weights, counts, target=second)
     # Store ten fractional bits and predict from the transmitted coefficients.
