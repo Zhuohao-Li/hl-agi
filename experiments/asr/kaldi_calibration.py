@@ -303,17 +303,23 @@ def _fast(tokens, frames):
     return frames > 0 and clusters * 25 >= frames
 
 
-def rerank(root, split, baseline, *, fast=True, capture=None):
+def rerank(root, split, baseline, *, fast=True, capture=None, capture_active=None):
     """Reweight the adapted paths returned by kaldi_full.gated, one sentence at a time."""
     root = Path(root).resolve()
     active = kaldi_gate.by_utterance(root, split)
     if active.keys() != baseline.keys():
         raise ValueError("Expected every gated utterance")
+    if capture_active is not None and (capture is not None or capture_active):
+        raise ValueError("Use one empty posterior capture at a time")
     if capture is not None and not all(active.values()):
         # The fallback returns SI words. SAT bins cannot measure their coverage.
         raise ValueError("Posterior capture requires every utterance to be adapted")
     if not any(active.values()):
         return dict(baseline)
+    # Preserve SI fallbacks in the output, but never train from their unused
+    # adapted bins. Full-coverage diagnostics retain the stricter check above.
+    if capture_active is not None:
+        capture = {}
     wordfile = root / "data/lang_books/words.txt"
     words = kaldi_score._words(wordfile)
     lex = _lex(root / "data/lang_books", words)
@@ -365,4 +371,8 @@ def rerank(root, split, baseline, *, fast=True, capture=None):
             sat.write_bytes(b"".join(row for row in lines if row.split()[0] in selected))
             pair = [(f"scp:{sat}", kaldi_fusion._ordered_index(sat)), (f"scp:{si}", selected)]
             labels.update(decode(pair, [0.8, 0.2])[1])
+    if capture_active is not None:
+        if capture.keys() != active.keys():
+            raise ValueError("Incomplete adapted posterior records")
+        capture_active.update((k, capture[k]) for k, applied in active.items() if applied)
     return {k: labels[k] if adapted else baseline[k] for k, adapted in active.items()}

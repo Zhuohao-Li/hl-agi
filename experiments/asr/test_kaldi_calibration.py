@@ -179,6 +179,36 @@ def test_missing_lattice_is_not_silently_accepted(recipe, monkeypatch):
         rank.rerank(recipe, "part", {"u": ["old"]})
 
 
+def test_fit_only_captures_decisions_that_reached_the_reranker(recipe, monkeypatch):
+    from experiments.asr.kaldi_syntax import encode
+
+    table = encode(
+        recipe / "data/lang_books/words.txt",
+        np.arange(7),
+        np.zeros(7),
+        np.zeros((7, 7)),
+        np.zeros((7, 7, 7)),
+    )
+    (recipe / "data/lang_fourgram/syntax.bin").write_bytes(table)
+    monkeypatch.setattr(rank.kaldi_gate, "by_utterance", lambda *_: {"u": True, "v": False})
+    monkeypatch.setattr(rank, "_prepare", lambda *_: ("sat", {b"u", b"v"}, {"u": 100, "v": 30}))
+
+    def decode(*args, posteriors):
+        posteriors.write_text("u [ 2 1 ]\nv [ 2 1 ]\n")
+        return {"u": ["a"], "v": ["a"]}
+
+    monkeypatch.setattr(rank.kaldi_fusion, "_decode_scaled", decode)
+    old = {"u": ["old"], "v": ["fallback"]}
+    subset = {}
+    with pytest.raises(ValueError, match="one empty"):
+        rank.rerank(recipe, "part", old, capture={}, capture_active=subset)
+    result = rank.rerank(recipe, "part", old, fast=False, capture_active=subset)
+    assert result == {"u": ["a"], "v": ["fallback"]}
+    assert set(subset) == {"u"}
+    with pytest.raises(ValueError, match="one empty"):
+        rank.rerank(recipe, "part", old, capture_active=subset)
+
+
 def test_edit_distance_extends_past_machine_word():
     long = tuple(range(95))
     for seq in ((), (2,), long, long[1:] + (2,)):
