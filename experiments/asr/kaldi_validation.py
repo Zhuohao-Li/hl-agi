@@ -76,7 +76,7 @@ def _manifest() -> sentences.Manifest:
     return [(lang, i) for lang, total in TOTALS.items() for i in _indices(total)]
 
 
-def _fetch(directory, items):
+def _fetch(directory, items, *, zh_ids=_ZH_IDS):
     lang, offset = items[0]
     dataset, config, revision, _ = sentences.SOURCES[lang]
     query = urlencode(
@@ -99,7 +99,7 @@ def _fetch(directory, items):
         url = row["audio"][0]["src"]
         if not url.startswith(f"{prefix}/{index}/"):
             raise ValueError("Unexpected validation audio URL")
-        key = _ZH_IDS[index] if lang == "zh" else row["id"]
+        key = zh_ids[index] if lang == "zh" else row["id"]
         if lang == "en" and not re.fullmatch(r"\d+-\d+-\d+", key):
             raise ValueError("Invalid LibriSpeech ID")
         data, _ = sentences._get(url)
@@ -116,13 +116,13 @@ def _fetch(directory, items):
         wav.with_suffix(".json").write_text(meta, encoding="utf-8")
 
 
-def _download(directory, manifest):
+def _download(directory, manifest, *, zh_ids=_ZH_IDS):
     for batch in holdout._pages(manifest):
         for attempt in range(2):
             try:
                 with TemporaryDirectory(dir=directory) as tmp:
                     work = Path(tmp)
-                    _fetch(work, batch)
+                    _fetch(work, batch, zh_ids=zh_ids)
                     for lang, index in batch:
                         wav = work / f"{lang}-{index:04d}.wav"
                         for path in (wav, wav.with_suffix(".json")):

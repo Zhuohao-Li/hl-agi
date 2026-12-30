@@ -14,7 +14,7 @@ from . import (
 )
 from .kaldi_setup import BASE
 
-SPLITS = ("dev", "validation", "holdout", "fresh", "check", "blind", "official")
+SPLITS = ("dev", "validation", "confirm", "holdout", "fresh", "check", "blind", "official")
 SYSTEMS = ("seed", "speed", "scale", "mmi", "tree")
 
 
