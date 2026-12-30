@@ -8,7 +8,7 @@
 | --- | --- | ---: | ---: | ---: | ---: |
 | 英文 | wide 和 deep 共用 | 28,413 | 250 | 100.17 h | 0 |
 | 普通话 | wide | 35,630 | 239 | 44.20 h | 110 |
-| 普通话 | corpus | 119,400 | 339 | 149.78 h | 338 |
+| 普通话 | corpus 和 context 共用 | 119,400 | 339 | 149.78 h | 338 |
 
 - [LibriSpeech train-clean-100](https://www.openslr.org/12/) 去掉开发说话人 460 的 126 条录音。[AISHELL-1 train](https://www.openslr.org/33/) 去掉开发说话人 S0723。表中计数为词典过滤后用于强制对齐的录音数。每行都是独立的训练清单，不能相加。数据版本、署名和摘要见 [英文加载器](libri_rest.py) 和[普通话加载器](aishell_rest.py)。
 - 先从约 13 小时的 `scale` 模型做强制对齐。`wide` 和 `corpus` 复用三音素树和线性投影，重新估计高斯分布及说话人变换。英文 `deep` 这个目录存放从同一份 100 小时录音重建的决策树、LDA、MLLT 和说话人自适应 GMM。新树使用独立的解码图。
@@ -31,11 +31,29 @@
 
 英文单路尺度 15 在 dev、validation 分别错 49/501 和 71/697，confirm 错 366/2,564。融合在较小的前两组分别错 59 和 79，换到更多说话人时逆转。只看最小开发集的 9.78% 会高估泛化能力。把估计变换的有效帧门槛从 500 降到 400，单路在 confirm 少错 8 词，融合总数持平，因此保留 500。
 
+### 重建树和扩大语料各有多大贡献
+
+| 方案 | dev | validation | confirm |
+| --- | ---: | ---: | ---: |
+| 英文 100 小时，旧树，单路尺度 15 | 49/501 | 71/697 | 366/2,564 · 14.27% |
+| [英文 100 小时，新树及投影，单路尺度 15](kaldi-deep-en-confirm.csv) | 43/501 | 73/697 | 280/2,564 · 10.92% |
+| 英文新树及投影，融合 VoxForge | 53/501 | 76/697 | 300/2,564 · 11.70% |
+| [普通话 149.78 小时，旧树，单路](kaldi-corpus-zh-confirm.csv) | 67/188 | 52/553 | 274/1,735 · 15.79% |
+| 普通话 149.78 小时，旧树加 13 小时辅路 | 70/188 | 52/553 | 248/1,735 · 14.29% |
+
+英文重建后的模型有 2,784 个声学状态和 50,000 个高斯分量。最后一次对齐覆盖全部 28,413 句。初始化时 SPN 噪声状态没有观测统计，需谨慎看待噪声及非语音事件的识别效果。相同尺度 15 下，新树与投影让 27 位确认集说话人改善、8 位持平、5 位退步。固定新树和尺度 18，三元换四元从 375 降至 280 词错。加入 VoxForge 多错 20 词。改成尺度 18、插词代价 −0.5，开发和验证合计从 116 错降到 112 错，确认集仍为 280 错。
+
+普通话 `corpus` 初次适配后的对齐少 1 句，第 4 和第 9 次更新前重做对齐均覆盖全部 119,400 句。与 44 小时的双路版本比较，扩大语料后少错 19 字。按说话人重抽样的降幅区间为 −0.41 至 2.71 个百分点，样本还不足以排除没有改善的可能。
+
+普通话 `context` 沿用相同的线性投影和初始适配变换，重建三音素决策树和高斯分布。最后一次对齐有两句失败，合计 8.095 秒，实际参与最后几轮估计的有 119,398 句、149.776 小时。评测不丢弃识别失败的录音。
+
 ### 候选里有没有正确答案
 
 [词格诊断](kaldi_oracle.py)仅允许在英文 confirm 上利用已知转写计算单条路径的最低编辑距离。它与实际识别分开运行，结果不会传给解码器。100 小时 `wide` 主路的 120 句里，58 句能沿着格中的某条路径完全读对。即便每句都能选到与参考最接近的路径，仍有 161/2,564 个词错，合计 6.28%。这批参考有 47 个词次在词表之外。换成四元打分后，每句的最低错误数不变，实际 WER 降低来自候选排序变化。
 
-另外两条规则在这个确认集上没有超过固定融合。主路每词平均贝叶斯风险低于 0.05 时改走单路尺度 15，错 344 词。有非单位 fMLLR 变换时改走该单路，错 349 词。两者都没有用于最终听写。
+重建英文树后，该下界降至 139/2,564，63 句含完整正确路径。词表和图外词数保持不变。下界的计算使用正确答案，不能当成可部署系统的识别成绩。
+
+另外两条规则在 `wide` 确认集上没有超过固定融合。主路每词平均贝叶斯风险低于 0.05 时改走单路尺度 15，错 344 词。有非单位 fMLLR 变换时改走该单路，错 349 词。两者都没有用于最终听写。
 
 ## 复跑
 
@@ -50,13 +68,14 @@ uv run --with pyarrow==21.0.0 python -m experiments.asr.aishell_rest --shards 35
 .venv/bin/python -m experiments.asr.kaldi_full --root .cache/kaldi/variants/en/expand --fourgram
 .venv/bin/python -m experiments.asr.kaldi_tree en train --source wide --name deep --nj 9
 .venv/bin/python -m experiments.asr.kaldi_variants graph expand --system deep
+.venv/bin/python -m experiments.asr.kaldi_tree zh all --source corpus --name context --sat-only --nj 9 --graphs direct
 mkdir -p runs/scale
 for s in dev validation confirm; do
   for m in wide deep; do
     .venv/bin/python -m experiments.asr.kaldi_variants evaluate expand --system "$m" --split "$s" --nj 4 --both
     .venv/bin/python -m experiments.asr.kaldi_ablation en "$m" "$s" --expanded > "runs/scale/$m-en-$s.csv"
   done
-  for m in wide corpus; do
+  for m in wide corpus context; do
     .venv/bin/python -m experiments.asr.kaldi_scale_decode zh "$m" "$s" --graphs direct --nj 5
     .venv/bin/python -m experiments.asr.kaldi_ablation zh "$m" "$s" > "runs/scale/$m-zh-$s.csv"
   done
@@ -64,6 +83,7 @@ done
 .venv/bin/python -m experiments.asr.kaldi_impact en full18_mix fourgram18_mix runs/scale/wide-en-confirm.csv
 .venv/bin/python -m experiments.asr.kaldi_impact zh fourgram blend runs/scale/wide-zh-confirm.csv
 .venv/bin/python -m experiments.asr.kaldi_oracle --system wide
+.venv/bin/python -m experiments.asr.kaldi_oracle --system deep
 ```
 
 ## 只用已经听过的语音适配
