@@ -2,11 +2,14 @@
 
 import hashlib
 import lzma
+import math
 import struct
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+
+from .kaldi_syntax import Syntax
 
 
 class Tiny:
@@ -35,8 +38,10 @@ class Tiny:
         self.unigram = raw[:n] / 4
         self.pair = raw[n : n + k * k].reshape(k, k) / bw
         self.triple = raw[n + k * k :].reshape(k, k, k) / q
+        self.binding = None
         if magic == b"TC02":
-            if neighbors[:32] != hashlib.sha256(grammar).digest():
+            self.binding = hashlib.sha256(grammar).digest()
+            if neighbors[:32] != self.binding:
                 raise ValueError("Mismatched English class and neighbor tables")
             neighbors = neighbors[32:]
         raw = lzma.decompress(neighbors)
@@ -81,3 +86,50 @@ class Tiny:
             return score, un, bi, tri, bo, lp - score
 
         return bos, eos, smoothed
+
+
+class Topic:
+    """Use distant word associations after MBR, without repeating arc corrections."""
+
+    # Share the posterior reader, leader checks and capture format.
+    rerank = Syntax.rerank
+
+    def __init__(self, payload, tiny):
+        if tiny.binding is None or payload[:36] != b"TT01" + tiny.binding:
+            raise ValueError("Mismatched English class and topic tables")
+        raw = lzma.decompress(payload[36:])
+        if len(raw) != len(tiny.group) * 4:
+            raise ValueError("Malformed English topic table")
+        # Arithmetic right shifts sign-extend each four-bit coefficient.
+        x = np.frombuffer(raw, "i1").reshape(-1, 4)
+        self.vectors = np.stack(((x << 4) >> 4, x >> 4), axis=-1).reshape(-1, 8)
+        if np.any(self.vectors == -8):
+            raise ValueError("Invalid English topic coefficient")
+        self.vectors *= 18
+
+    def _support(self, w, context, total):
+        v = self.vectors[w]
+        other = total - v if w in context else total
+        return float(other @ v) / (4 * 64 * 64)
+
+    def apply(self, bins):
+        rows = [row for row in bins if row[0][0]]
+        original = tuple(row[0][0] for row in rows)
+        result = list(original)
+        for i, row in enumerate(rows):
+            top, prior = row[0]
+            if len(row) < 2 or prior <= 0:
+                continue
+            # The four-gram already sees the three nearest words on each side.
+            context = set(original[max(0, i - 12) : max(0, i - 3)] + original[i + 4 : i + 13])
+            if not context:
+                continue
+            total = self.vectors[list(context)].sum(0, dtype=np.int32)
+            limit = prior * math.exp(-3.2)
+            best = self._support(top, context, total)
+            for w, prob in row[1:]:
+                if w and prob > 0 and prob >= limit:
+                    value = math.log(prob / prior) + self._support(w, context, total)
+                    if value > best:
+                        best, result[i] = value, w
+        return result

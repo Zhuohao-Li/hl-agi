@@ -97,7 +97,15 @@ def _pack_speaker(assets, name, *, clean460=False, english_curvature=False):
 
 
 def _pack_syntax(
-    graph, labels, *, clean460=False, topic=None, previous=False, class_lm=None, common=False
+    graph,
+    labels,
+    *,
+    clean460=False,
+    topic=None,
+    previous=False,
+    class_lm=None,
+    common=False,
+    class_topic=False,
 ):
     """Use exactly the vocabulary that small_lex restores on a fresh host."""
     from . import english_text, kaldi_full, kaldi_syntax_fit, small_lex
@@ -116,11 +124,14 @@ def _pack_syntax(
         if class_lm is not None:
             from . import kaldi_tiny_fit
 
-            grammar, neighbors = kaldi_tiny_fit.build(
-                class_lm, wordfile, table, temp_dir=tmp, common=common
+            tables = kaldi_tiny_fit.build(
+                class_lm, wordfile, table, temp_dir=tmp, common=common, topic=class_topic
             )
-            (graph / "tri.bin").write_bytes(grammar)
-            (graph / "special.bin").write_bytes(neighbors)
+            names = ["tri.bin", "special.bin"]
+            if class_topic:
+                names.append("topic.bin")
+            for name, data in zip(names, tables, strict=True):
+                (graph / name).write_bytes(data)
             return
         if topic is not None:
             from . import kaldi_topic_fit
@@ -226,6 +237,7 @@ def build(
     english_syntax=False,
     english_class_lm=None,
     english_common=False,
+    english_class_topic=False,
     clean460=False,
     english_topic=None,
     english_previous=False,
@@ -270,6 +282,8 @@ def build(
         raise ValueError("--english-class-lm requires --calibrate-en without --english-syntax")
     if english_common and english_class_lm is None:
         raise ValueError("--english-common requires --english-class-lm")
+    if english_class_topic and english_class_lm is None:
+        raise ValueError("--english-class-topic requires --english-class-lm")
     syntax = english_syntax or english_class_lm is not None
     if syntax_hours is not None and (not syntax or syntax_hours not in (100, 460)):
         raise ValueError(
@@ -350,6 +364,7 @@ def build(
                             previous=english_previous,
                             class_lm=english_class_lm,
                             common=english_common,
+                            class_topic=english_class_topic,
                         )
                     if word_pairs:
                         small_lex.pack_pairs(
@@ -416,6 +431,11 @@ if __name__ == "__main__":
         "--english-common",
         action="store_true",
         help="Keep more backoff cost when two common words have no stored transition",
+    )
+    parser.add_argument(
+        "--english-class-topic",
+        action="store_true",
+        help="Break close posterior ties with distant words from the class training corpus",
     )
     parser.add_argument(
         "--english-class-lm",
@@ -546,6 +566,7 @@ if __name__ == "__main__":
         english_syntax=args.english_syntax,
         english_class_lm=args.english_class_lm,
         english_common=args.english_common,
+        english_class_topic=args.english_class_topic,
         english_topic=args.english_topic,
         english_previous=args.english_previous,
         syntax_hours=args.syntax_hours,

@@ -174,20 +174,28 @@ def test_build_class_fallback_without_shipping_original_syntax(tmp_path, monkeyp
     monkeypatch.setattr(english_text, "sentences", lambda: ["word"])
     monkeypatch.setattr(kaldi_syntax_fit, "build", lambda *a, **kw: b"full")
 
-    def fallback(path, words, syntax, *, temp_dir, common):
-        assert not common
+    def fallback(path, words, syntax, *, temp_dir, common, topic):
+        assert common == topic
         assert path == source and syntax == b"full"
         assert words.read_text() == "word 0\n"
+        if topic:
+            return b"trigram", b"neighbor", b"distant"
         return b"trigram", b"neighbor"
 
     monkeypatch.setattr(kaldi_tiny_fit, "build", fallback)
     with pytest.raises(ValueError, match="--english-class-lm"):
         small_bundle.build(tmp_path / "bad.pyz", 1, english_common=True)
+    with pytest.raises(ValueError, match="--english-class-lm"):
+        small_bundle.build(tmp_path / "bad.pyz", 1, english_class_topic=True)
     small_bundle._pack_syntax(graph, tmp_path / "labels", class_lm=source)
     assert {p.name: p.read_bytes() for p in graph.iterdir()} == {
         "tri.bin": b"trigram",
         "special.bin": b"neighbor",
     }
+    small_bundle._pack_syntax(
+        graph, tmp_path / "labels", class_lm=source, common=True, class_topic=True
+    )
+    assert (graph / "topic.bin").read_bytes() == b"distant"
     with pytest.raises(ValueError, match="--calibrate-en"):
         small_bundle.build(tmp_path / "bad.pyz", 1, english_class_lm=source)
     with pytest.raises(ValueError, match="--english-syntax"):

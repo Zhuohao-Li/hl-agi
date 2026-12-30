@@ -320,10 +320,10 @@ def rerank(root, split, baseline, *, fast=True, capture=None):
     lm = _lm(root / "data/lang_fourgram/G.carpa")
     grammar = None
     table = root / "data/lang_fourgram/syntax.bin"
+    topic = table.with_name("topic.bin")
     if table.is_file():
         from .kaldi_syntax import Syntax
 
-        topic = table.with_name("topic.bin")
         previous = table.with_name("previous.bin")
         grammar = Syntax(
             table.read_bytes(),
@@ -336,9 +336,12 @@ def rerank(root, split, baseline, *, fast=True, capture=None):
     compact = table.with_name("tri.bin")
     neighbors = table.with_name("special.bin")
     if compact.is_file() or neighbors.is_file():
-        from .kaldi_tiny import Tiny
+        from .kaldi_tiny import Tiny, Topic
 
-        lm = Tiny(compact.read_bytes(), neighbors.read_bytes(), wordfile).wrap(lm)
+        tiny = Tiny(compact.read_bytes(), neighbors.read_bytes(), wordfile)
+        lm = tiny.wrap(lm)
+        if grammar is None and topic.is_file():
+            grammar = Topic(topic.read_bytes(), tiny)
 
     def decode(inputs, weights):
         if grammar is None:

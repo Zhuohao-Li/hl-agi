@@ -1,4 +1,4 @@
-"""Build the two small arc fallback tables from the existing class grammar.
+"""Build small arc fallback tables and optional distant topic evidence.
 
 Use from_tokens with the temporary tokens and ranks from the OpenSLR 11
 topic counter. Build needs C++17 and zlib, deployment needs only NumPy.
@@ -103,8 +103,21 @@ def from_tokens(tokens, rank, syntax, words, *, common=False):
     return from_counts(source, rank, _counts(tokens, rank, source[1]), common=common)
 
 
-def build(source, words, syntax, *, temp_dir=None, common=False):
-    """Alternative to from_tokens if only the normalized training corpus remains."""
+def _topic(grammar, rank, semantic):
+    """Keep eight coarse directions for the 13,500 most frequent words."""
+    if grammar[:4] != b"TC02" or semantic[:36] != b"LSA1" + grammar[4:36]:
+        raise ValueError("Mismatched English grammar and association profiles")
+    vectors = np.frombuffer(lzma.decompress(semantic[36:]), "i1").reshape(len(rank), 16)
+    table = np.zeros((len(rank), 8), "i1")
+    keep = rank < 13_500
+    table[keep] = np.rint(vectors[keep, :8].astype("f8") / 18)
+    # The signed int8 input rounds to [-7, 7], so each coefficient fits in four bits.
+    packed = (table[:, ::2] & 15) | (table[:, 1::2] << 4)
+    return b"TT01" + hashlib.sha256(grammar).digest() + lzma.compress(packed.tobytes(), preset=6)
+
+
+def build(source, words, syntax, *, temp_dir=None, common=False, topic=False):
+    """Return (grammar, neighbors), plus a third topic table if requested."""
     source, words = Path(source), Path(words)
     with source.open("rb") as stream:
         if (
@@ -114,6 +127,12 @@ def build(source, words, syntax, *, temp_dir=None, common=False):
             raise ValueError("Unexpected training corpus")
     with TemporaryDirectory(dir=temp_dir) as temp:
         work = Path(temp)
-        rank, _, unused = kaldi_topic_fit._count(source, words, work)
-        del unused
-        return from_tokens(work / "tokens", rank, syntax, words, common=common)
+        rank, context, pairs = kaldi_topic_fit._count(source, words, work)
+        if topic:
+            profiles = kaldi_topic_fit._profiles(context, pairs)
+        del pairs
+        grammar, neighbors = from_tokens(work / "tokens", rank, syntax, words, common=common)
+    if not topic:
+        return grammar, neighbors
+    semantic = kaldi_topic_fit._encode(rank, kaldi_topic_fit._project(profiles), words)
+    return grammar, neighbors, _topic(grammar, rank, semantic)
