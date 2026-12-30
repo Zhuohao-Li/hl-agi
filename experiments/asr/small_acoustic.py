@@ -215,11 +215,17 @@ def unpack(data, sat):
         from . import small_centroids
 
         return small_centroids.unpack(data, sat)
-    relative = data.startswith(b"BZh")
-    try:
-        stream = BytesIO(bz2.decompress(data) if relative else zlib.decompress(data))
-    except (ValueError, OSError, EOFError, zlib.error) as exc:
-        raise ValueError("Invalid compressed SAT stream") from exc
+    if data[:4] in (b"PRD1", b"PRD2"):
+        from . import small_fidelity
+
+        relative = True
+        stream = BytesIO(small_fidelity.expand(data))
+    else:
+        relative = data.startswith(b"BZh")
+        try:
+            stream = BytesIO(bz2.decompress(data) if relative else zlib.decompress(data))
+        except (ValueError, OSError, EOFError, zlib.error) as exc:
+            raise ValueError("Invalid compressed SAT stream") from exc
     if relative:
         _expect(stream, b"SAT2")
         sa, sb, flags = struct.unpack("<HHB", _take(stream, 5))

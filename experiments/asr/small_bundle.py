@@ -21,6 +21,7 @@ MODULES = (
     "small_en",
     "small_en_entropy",
     "small_extended",
+    "small_fidelity",
     "small_graph",
     "small_graph_compact",
     "small_graph_en",
@@ -126,9 +127,12 @@ def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False, c
     (graph / "syntax.bin").write_bytes(table)
 
 
+_CODECS = ("relative", "centroid", "predictive", "e8")
+
+
 def _precision(language, step, si_step, bits, codec):
     """Validate all quantizers before opening training assets."""
-    if codec not in ("relative", "centroid"):
+    if codec not in _CODECS:
         raise ValueError(f"Unknown {language} acoustic codec")
     if codec == "centroid":
         if bits is not None:
@@ -139,6 +143,8 @@ def _precision(language, step, si_step, bits, codec):
             )
         return codec, step, si_step, None
     if step is None:
+        if codec != "relative":
+            raise ValueError(f"{codec} requires --{language}-step")
         if si_step is not None or bits is not None:
             raise ValueError(f"SI and mixture weight options require --{language}-step")
         return None
@@ -148,6 +154,10 @@ def _precision(language, step, si_step, bits, codec):
         raise ValueError("Expected an integer SI step in [1, 500]")
     if bits is not None and (type(bits) is not int or bits not in (15, 16)):
         raise ValueError("Expected a 15- or 16-bit probability grid")
+    if codec != "relative" and bits == 16:
+        raise ValueError("Predictive and E8 coding use a 15-bit probability grid")
+    if codec == "e8" and (step % 2 or (si_step or 0) % 2):
+        raise ValueError("E8 coding requires even steps")
     return codec, step, si_step or 2 * step, bits
 
 
@@ -167,6 +177,10 @@ def _acoustic(name, sat, fit, precision):
         from . import small_centroids
 
         return small_centroids.pack(sat, step, si_step)
+    if codec in ("predictive", "e8"):
+        from . import small_fidelity
+
+        return small_fidelity.pack(sat, step, si_step, lattice=codec == "e8")
     return small_acoustic.pack_relative(sat, step, si_step, weight_bits=bits)
 
 
@@ -377,9 +391,9 @@ if __name__ == "__main__":
     for language in ("english", "mandarin"):
         parser.add_argument(
             f"--{language}-codec",
-            choices=("relative", "centroid"),
+            choices=_CODECS,
             default="relative",
-            help="Centroid prediction stores sparse corrections and requires both step sizes",
+            help="Centroid requires both steps. Predictive and E8 use 15-bit weights. E8 requires even steps.",
         )
         parser.add_argument(
             f"--{language}-step",
