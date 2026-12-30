@@ -13,6 +13,17 @@ from tempfile import TemporaryDirectory
 from .kaldi_score import transcripts
 from .kaldi_setup import BASE
 
+
+def acoustic_root(base, lang, system):
+    """Resolve a direct graph without silently falling back to the pilot model."""
+    options = {"en": ("scale", "tree", "wide", "deep"), "zh": ("scale", "tree", "wide", "corpus")}
+    if system not in options.get(lang, ()):
+        raise ValueError("Unsupported acoustic model for this language")
+    if system == "deep":
+        return Path(base) / "variants/en/deep/expand"
+    return Path(base) / system / lang
+
+
 # Use the same compressed MFCCs (plus pitch for Mandarin) as the training recipe.
 _FEATURES = """
 compute-mfcc-feats --config="$root/conf/mfcc.conf" scp:wav.scp ark:mfcc
@@ -111,7 +122,7 @@ def decode(root: Path, feats_scp: Path, groups) -> dict[str, list[str]]:
     return output
 
 
-def transcribe(lang, wav, *, history=(), base=BASE):
+def transcribe(lang, wav, *, history=(), base=BASE, system="scale"):
     """Use at most two earlier clips from this speaker, supplied in chronological order."""
     from .kaldi_listen import _validate
 
@@ -120,7 +131,7 @@ def transcribe(lang, wav, *, history=(), base=BASE):
     files = [Path(path).resolve(strict=True) for path in (*history, wav)]
     if len(set(files)) != len(files):
         raise ValueError("Recordings must be distinct")
-    root = Path(base) / "scale" / lang
+    root = acoustic_root(base, lang, system)
     with TemporaryDirectory(prefix="kaldi-audio-") as tmp:
         work = Path(tmp)
         keys = []
@@ -140,6 +151,7 @@ def main():
     parser.add_argument("lang", choices=("zh", "en"))
     parser.add_argument("wav", type=Path)
     parser.add_argument("--base", type=Path, default=BASE)
+    parser.add_argument("--system", default="scale", help="Acoustic fit for direct decoding")
     parser.add_argument(
         "--history",
         type=Path,

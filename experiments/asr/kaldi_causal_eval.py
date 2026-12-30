@@ -1,4 +1,4 @@
-"""Compare isolated and three-clip scale SAT decoding on prepared dev or confirm features.
+"""Compare isolated and three-clip SAT decoding on prepared dev or confirm features.
 
 python -m experiments.asr.kaldi_causal_eval dev
 The session order is original recording ID, independent of duration and Kaldi ID.
@@ -33,10 +33,10 @@ def sessions(lang, split, ids):
     return groups
 
 
-def evaluate(lang, split, base=BASE):
+def evaluate(lang, split, base=BASE, system="scale"):
     if lang not in ("zh", "en") or split not in SIZES:
         raise ValueError("Expected zh or en and dev or confirm")
-    root = base / "scale" / lang
+    root = kaldi_causal.acoustic_root(base, lang, system)
     data = base / lang / "data" / split
     ids = kaldi_audit._table(data / "id_map.tsv")
     groups = sessions(lang, split, ids)
@@ -58,7 +58,7 @@ def evaluate(lang, split, base=BASE):
         a, b = (sum(scores[k][1] for k in keys) for scores in (before, after))
         print(
             f"{lang} {split} pos={pos} clips={len(keys)} isolated={a}/{n} ({a / n:.2%}) "
-            f"history={b}/{n} ({b / n:.2%}) gain={(a - b) * 100 / n:+.2f}pp",
+            f"history={b}/{n} ({b / n:.2%}) gain={(a - b) * 100 / n:+.2f}pp system={system}",
             flush=True,
         )
 
@@ -68,9 +68,10 @@ def main():
     parser.add_argument("split", choices=SIZES)
     parser.add_argument("--lang", choices=("zh", "en"))
     parser.add_argument("--base", type=Path, default=BASE)
+    parser.add_argument("--system", default="scale", help="Acoustic fit for both conditions")
     args = parser.parse_args()
     for lang in (args.lang,) if args.lang else ("zh", "en"):
-        evaluate(lang, args.split, args.base)
+        evaluate(lang, args.split, args.base, args.system)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,14 @@ import pytest
 from experiments.asr import kaldi_causal as causal
 
 
+def test_acoustic_root_uses_the_matching_graph(tmp_path):
+    assert causal.acoustic_root(tmp_path, "zh", "corpus") == tmp_path / "corpus/zh"
+    assert causal.acoustic_root(tmp_path, "en", "deep") == tmp_path / "variants/en/deep/expand"
+    for system in ("deep", "../en", "mmi"):
+        with pytest.raises(ValueError, match="Unsupported"):
+            causal.acoustic_root(tmp_path, "zh", system)
+
+
 def test_explicit_order_not_file_order_or_other_speakers(tmp_path, monkeypatch):
     root = tmp_path / "model"
     graph = root / "exp/sat/graph_direct"
