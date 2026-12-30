@@ -121,3 +121,23 @@ def test_english_vocabulary_comparison_keeps_every_partition():
         5357,
         (33, 3, 4),
     )
+
+
+def test_mandarin_refinement_keeps_both_development_samples_separate():
+    directory = Path(__file__).parent
+    with (directory / "refine-zh.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len({r["id"] for r in rows}) == len(rows) == 156
+    for row in rows:
+        assert row["lang"] == "zh"
+        for mode in ("isolated", "refined"):
+            assert abs(int(row["reference"]) - int(row[f"{mode}_length"])) <= int(row[mode])
+    valid = [r for r in rows if r["split"] == "validation"]
+    confirm = [r for r in rows if r["split"] == "confirm"]
+    assert (len(valid), len(confirm)) == (36, 120)
+    assert impact(valid, "zh", "isolated", "refined")[:4] == (553, 47, 40, (6, 30, 0))
+    assert impact(confirm, "zh", "isolated", "refined")[:4] == (1735, 195, 190, (6, 32, 2))
+    with (directory / "adapted-confirm-zh.csv").open() as stream:
+        for original, replay in zip(csv.DictReader(stream), confirm, strict=True):
+            for key in ("id", "reference", "isolated", "isolated_length"):
+                assert original[key] == replay[key]
