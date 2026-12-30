@@ -195,12 +195,21 @@ def _binding(source, lm, *, legacy=False):
 
 
 def pack_pairs(
-    archive, source, compact, labels, *, amount=None, extended=False, lexicon=None, trigrams=400_000
+    archive,
+    source,
+    compact,
+    labels,
+    *,
+    amount=None,
+    extended=False,
+    lexicon=None,
+    trigrams=400_000,
+    budget=None,
 ):
     """Rank against the actual restored language model, before extending it."""
     from . import small_context
 
-    if extended and lexicon is None:
+    if (extended or budget is not None) and lexicon is None:
         raise ValueError("Extended pairs require the OpenSLR pronunciation lexicon")
     words, costs, _, symbols = _extension(source, labels)
     with TemporaryDirectory(dir=source.parent) as tmp:
@@ -209,7 +218,20 @@ def pack_pairs(
         scratch.parent.mkdir(parents=True)
         scratch.write_bytes(labels.read_bytes())
         lm = small_en.unpack(compact, root, None) / "G.carpa"
-        if extended:
+        if budget is not None:
+            from . import small_compact_context_build
+
+            pairs = small_compact_context_build.pack(
+                archive,
+                lm,
+                words,
+                costs,
+                symbols,
+                _table(labels.parent / "phones.txt"),
+                lexicon,
+                budget=budget,
+            )
+        elif extended:
             from . import small_extended_build
 
             pairs = small_extended_build.pack(
@@ -258,7 +280,12 @@ def unpack(source, root, *, bin_dir=None):
         if not payload.startswith(binding):
             raise ValueError("Wrong context vocabulary or language model")
         tmp = path.with_suffix(".expanded")
-        small_context.restore(path, tmp, costs, payload[len(binding) :], bin_dir=bin_dir)
+        body = payload[len(binding) :]
+        if body.startswith(b"CTX5"):
+            from . import small_compact_context
+
+            body = small_compact_context.inflate(words, body)
+        small_context.restore(path, tmp, costs, body, bin_dir=bin_dir)
         tmp.replace(path)
     else:
         _carpa(path, start, costs)

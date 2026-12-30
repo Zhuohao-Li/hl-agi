@@ -47,7 +47,7 @@ def _assets(path, monkeypatch):
     return seed, archive
 
 
-def _bundle(path, seed, archive, *, amount=4):
+def _bundle(path, seed, archive, *, amount=4, budget=None):
     compact = path / "compact"
     small_en.pack(seed, compact, coverage=True)
     graph = seed / "data/lang_books"
@@ -60,13 +60,16 @@ def _bundle(path, seed, archive, *, amount=4):
         lexicon=path / "lex.txt",
         amount=amount,
         trigrams=4,
+        budget=budget,
     )
     root = path / f"restored-{len(list(path.glob('restored-*')))}"
     shutil.copytree(graph, root / "data/lang_books")
     lm = small_en.unpack(compact, root, None) / "G.carpa"
     payload = (path / small_lex.PAIRS).read_bytes()
     binding = small_lex._binding(path, lm)
-    assert payload.startswith(binding + b"CTX4")
+    assert payload.startswith(binding + (b"CTX4" if budget is None else b"CTX5"))
+    if budget is not None:
+        assert len(payload) <= budget
     return root, lm, payload[len(binding) :]
 
 
@@ -96,12 +99,13 @@ def test_pack_recomputes_pair_priority_on_new_restored_core(tmp_path, monkeypatc
         small_lex.unpack(tmp_path, first, bin_dir=BINS)
 
 
-def test_native_unchanged_fourgram_and_new_trigrams(tmp_path, monkeypatch):
+@pytest.mark.parametrize("budget", [None, 30000])
+def test_native_unchanged_fourgram_and_new_trigrams(tmp_path, monkeypatch, budget):
     if not all((BINS / name).exists() for name in ["fstcompile", "lattice-lmrescore-const-arpa"]):
         pytest.skip("Kaldi not installed")
     seed, archive = _assets(tmp_path, monkeypatch)
-    root, lm, _ = _bundle(tmp_path, seed, archive)
-    # The decoder only receives the seed and CTX4, never either training source.
+    root, lm, _ = _bundle(tmp_path, seed, archive, budget=budget)
+    # The decoder only receives the seed and context, never either training source.
     archive.rename(tmp_path / "offline.arpa.gz")
     (tmp_path / "lex.txt").rename(tmp_path / "offline.dict")
     small_lex.unpack(tmp_path, root, bin_dir=BINS)

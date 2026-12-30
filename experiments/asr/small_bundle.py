@@ -17,6 +17,7 @@ MODULES = (
     "small_acoustic",
     "small_adapt",
     "small_centroids",
+    "small_compact_context",
     "small_context",
     "small_en",
     "small_en_entropy",
@@ -195,6 +196,7 @@ def build(
     refine_zh=False,
     word_pairs=False,
     extended_pairs=False,
+    context_bytes=None,
     english_entropy=False,
     english_grammar=None,
     english_predictive=False,
@@ -238,7 +240,9 @@ def build(
         type(english_grammar) is not int or not 1 <= english_grammar <= 15
     ):
         raise ValueError("--english-grammar requires an integer in [1, 15] or shared")
-    if extended_pairs:
+    if context_bytes is not None and (type(context_bytes) is not int or context_bytes < 1):
+        raise ValueError("--context-bytes requires a positive integer")
+    if extended_pairs or context_bytes is not None:
         word_pairs = True
     if word_pairs and lexicon is None:
         raise ValueError("--word-pairs requires --lexicon")
@@ -333,6 +337,7 @@ def build(
                             assets / "en_lm",
                             root / "data/lang_books/words.txt",
                             extended=extended_pairs,
+                            budget=context_bytes,
                             lexicon=lexicon,
                         )
             else:
@@ -441,6 +446,11 @@ if __name__ == "__main__":
         "--word-pairs", action="store_true", help="Score common contexts of new English words"
     )
     parser.add_argument(
+        "--context-bytes",
+        type=int,
+        help="Budget for selected rare-word pairs, triples, pronunciations and compounds",
+    )
+    parser.add_argument(
         "--extended-pairs",
         action="store_true",
         help="Use more rare-word pairs, trigrams and alternate pronunciations (implies --word-pairs)",
@@ -468,6 +478,7 @@ if __name__ == "__main__":
         refine_zh=args.refine_zh,
         word_pairs=args.word_pairs,
         extended_pairs=args.extended_pairs,
+        context_bytes=args.context_bytes,
         english_entropy=args.english_entropy,
         english_grammar=args.english_grammar,
         english_predictive=args.english_predictive,
