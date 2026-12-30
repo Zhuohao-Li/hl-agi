@@ -41,6 +41,8 @@ def test_pair_by_speaker_partition_and_check_protocol(tmp_path):
         ("adapted", "zh", 1735, 227, 195, 198),
         ("expanded", "en", 2564, 313, 253, 234),
         ("mmi4", "en", 2564, 313, 232, 217),
+        ("mmi8", "en", 2564, 313, 244, 224),
+        ("mmi12", "en", 2564, 313, 277, 264),
     ],
 )
 def test_development_replay(variant, lang, n, previous, isolated, offline):
@@ -157,3 +159,15 @@ def test_short_word_rule_did_not_transfer_to_fresh_readings():
     assert sum(int(r["changed"]) for r in rows) == 39
     assert all(r["changed"] == "1" or r["original"] == r["short_words"] for r in rows)
     assert impact(rows, "en", "original", "short_words")[:4] == (5407, 503, 504, (8, 25, 7))
+
+
+def test_mmi_updates_on_second_development_sample():
+    directory = Path(__file__).parent
+    with (directory / "mmi-validation-en.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    with (directory / "kaldi-scale-validation.csv").open() as stream:
+        refs = {r["id"]: r["reference"] for r in csv.DictReader(stream) if r["lang"] == "en"}
+    assert len(refs) == len(rows) == 36
+    assert {r["id"]: r["reference"] for r in rows} == refs
+    for trial, errors in (("mmi4", 50), ("mmi8", 59), ("mmi12", 64)):
+        assert impact(rows, "en", "original", trial)[:3] == (697, 56, errors)
