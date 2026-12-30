@@ -444,6 +444,7 @@ def _release(app, base, lang, sessions, blend):
         raise ValueError("Wrong package or language in evaluation workspace")
     with ZipFile(app) as archive:
         names = set(archive.namelist())
+        sealed = "experiments/asr/small_assets.py" in names
         single = "zh_graph/single" in names
         if lang == "zh" and (
             single != ("single-zh" in flags) or single == ("acoustic/tree.sat" in names)
@@ -453,15 +454,22 @@ def _release(app, base, lang, sessions, blend):
         # scorer even if the caller has supplied a valid old package and cache.
         for name in sorted(names):
             if (
-                name.startswith("experiments/asr/kaldi_")
+                name.startswith("experiments/asr/")
                 and name.endswith(".py")
+                and Path(name).name != "__init__.py"
                 and archive.read(name) != (HERE / Path(name).name).read_bytes()
             ):
                 raise ValueError(f"Different decoder source in package: {name}")
     use_both = lang == "zh" and not single and not sessions
     if blend and not use_both:
         raise ValueError("--blend is incompatible with the packaged listening mode")
-    return use_both, {"package_sha256": key, "package_bytes": small_run.sizes(app).total()}
+    release = {"package_sha256": key, "package_bytes": small_run.sizes(app).total()}
+    if sealed:
+        from . import small_assets
+
+        fingerprint, sizes = small_assets.verify(base.parent, key)
+        release.update(cache_sha256=fingerprint, cache_bytes=sizes.total())
+    return use_both, release
 
 
 def main():
@@ -530,8 +538,10 @@ def main():
         if hyps is None:
             print(f"Recorded {args.lang} {args.split} decode in {work}")
             return
-        if release and _digest(args.package) != release["package_sha256"]:
-            raise ValueError("The evaluated package was replaced during recognition")
+        if release:
+            _, current = _release(args.package, args.base, args.lang, args.sessions, args.blend)
+            if current != release:
+                raise ValueError("The evaluated package or cache was replaced during recognition")
         histogram = Counter() if args.histogram is not None else None
         rows = score(args.lang, args.split, hyps, histogram=histogram)
         if args.sessions:

@@ -447,6 +447,42 @@ def test_package_matches_cache_code_and_listen_mode(tmp_path, single):
         bench._release(app, base, "zh", False, False)
 
 
+def test_package_binds_expanded_language_tables_and_non_kaldi_code(tmp_path):
+    from zipfile import ZipFile
+
+    from experiments.asr import small_assets, small_run
+
+    app, work = tmp_path / "release.pyz", tmp_path / "work"
+    base = work / "kaldi"
+    base.mkdir(parents=True)
+    (base / "G.carpa").write_bytes(b"model")
+    for changed in (False, True):
+        with ZipFile(app, "w") as z:
+            for f in ("small_assets.py", "small_adapt.py"):
+                source = (bench.HERE / f).read_bytes()
+                if changed and f == "small_adapt.py":
+                    source += b"# local edit"
+                z.writestr("experiments/asr/" + f, source)
+        flags = [small_run._key(app), "en"]
+        stamp, _ = small_assets.inspect(work, flags)
+        marker = work / ".ready"
+        marker.write_text(" ".join([*flags, stamp]))
+        if changed:
+            with pytest.raises(ValueError, match="Different decoder source"):
+                bench._release(app, base, "en", False, False)
+            continue
+        _, metadata = bench._release(app, base, "en", False, False)
+        assert metadata["cache_bytes"] == marker.stat().st_size + 5
+        assert metadata["cache_sha256"] == stamp.split("=")[1]
+        marker.write_text(" ".join(flags))
+        with pytest.raises(ValueError, match="fingerprint"):
+            bench._release(app, base, "en", False, False)
+        marker.write_text(" ".join([*flags, stamp]))
+        (base / "G.carpa").write_bytes(b"other")
+        with pytest.raises(ValueError, match="changed"):
+            bench._release(app, base, "en", False, False)
+
+
 def test_shared_independent_features_do_not_share_model_search(tmp_path, monkeypatch):
     from experiments.asr import kaldi_independent
 
