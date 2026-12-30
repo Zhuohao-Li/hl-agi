@@ -15,7 +15,7 @@ from . import (
 from .kaldi_setup import BASE
 
 SPLITS = ("dev", "validation", "confirm", "holdout", "fresh", "check", "blind", "official")
-SYSTEMS = ("seed", "speed", "scale", "mmi", "tree")
+SYSTEMS = ("seed", "speed", "scale", "mmi", "tree", "wide", "corpus", "deep")
 
 
 def directory(base, system, lang):
