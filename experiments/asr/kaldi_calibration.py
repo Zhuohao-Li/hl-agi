@@ -303,6 +303,20 @@ def _fast(tokens, frames):
     return frames > 0 and clusters * 25 >= frames
 
 
+def _syntax(table, wordfile, lm):
+    from .kaldi_syntax import Syntax
+
+    topic = table.with_name("topic.bin")
+    previous = table.with_name("previous.bin")
+    return Syntax(
+        table.read_bytes(),
+        wordfile,
+        lm,
+        topic=topic.read_bytes() if topic.is_file() else None,
+        previous=previous.read_bytes() if previous.is_file() else None,
+    )
+
+
 def rerank(root, split, baseline, *, fast=True, capture=None, capture_active=None):
     """Reweight the adapted paths returned by kaldi_full.gated, one sentence at a time."""
     root = Path(root).resolve()
@@ -324,20 +338,16 @@ def rerank(root, split, baseline, *, fast=True, capture=None, capture_active=Non
     words = kaldi_score._words(wordfile)
     lex = _lex(root / "data/lang_books", words)
     lm = _lm(root / "data/lang_fourgram/G.carpa")
-    grammar = None
     table = root / "data/lang_fourgram/syntax.bin"
     topic = table.with_name("topic.bin")
-    if table.is_file():
-        from .kaldi_syntax import Syntax
+    grammar = _syntax(table, wordfile, lm) if table.is_file() else None
+    margin = table.with_name("margin.bin")
+    if margin.is_file():
+        if grammar is None:
+            raise ValueError("Word and gap odds require English syntax")
+        from .kaldi_margin import Margin
 
-        previous = table.with_name("previous.bin")
-        grammar = Syntax(
-            table.read_bytes(),
-            wordfile,
-            lm,
-            topic=topic.read_bytes() if topic.is_file() else None,
-            previous=previous.read_bytes() if previous.is_file() else None,
-        )
+        grammar = Margin(grammar, lex, margin.read_bytes())
 
     compact = table.with_name("tri.bin")
     neighbors = table.with_name("special.bin")

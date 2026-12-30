@@ -12,6 +12,7 @@ MODULES = (
     *kaldi_pack.MODULES,
     "kaldi_calibration",
     "kaldi_lm",
+    "kaldi_margin",
     "kaldi_syntax",
     "kaldi_tiny",
     "small_acoustic",
@@ -55,6 +56,8 @@ def _runtime_modules(assets):
     graph = assets / "en_graph"
     if not (graph / "calibrate").is_file():
         omit.add("kaldi_calibration")
+    if not (graph / "margin.bin").is_file():
+        omit.add("kaldi_margin")
     if not any((graph / name).is_file() for name in ("tri.bin", "special.bin")):
         omit.add("kaldi_tiny")
         # The tiny topic reranker shares Syntax's posterior reader.
@@ -299,6 +302,7 @@ def build(
     clean460=False,
     english_topic=None,
     english_previous=False,
+    english_margin=None,
     syntax_hours=None,
     max_bytes=None,
     single_zh=False,
@@ -338,6 +342,13 @@ def build(
         raise ValueError("--english-topic requires --english-syntax")
     if english_previous and english_topic is None:
         raise ValueError("--english-previous requires --english-topic")
+    if english_margin is not None:
+        if not english_syntax:
+            raise ValueError("--english-margin requires --english-syntax")
+        from . import kaldi_margin
+
+        margin = english_margin.read_bytes()
+        kaldi_margin.decode(margin)
     if english_class_lm is not None and (english_syntax or calibration is None):
         raise ValueError("--english-class-lm requires --calibrate-en without --english-syntax")
     if english_common and english_class_lm is None:
@@ -442,6 +453,8 @@ def build(
                             common=english_common,
                             class_topic=english_class_topic,
                         )
+                    if english_margin is not None:
+                        (assets / "en_graph/margin.bin").write_bytes(margin)
                     if word_pairs:
                         small_lex.pack_pairs(
                             kaldi_full.FOURGRAM,
@@ -494,6 +507,11 @@ if __name__ == "__main__":
         "--english-previous",
         action="store_true",
         help="Use frequent words to check the class of the preceding word",
+    )
+    parser.add_argument(
+        "--english-margin",
+        type=Path,
+        help="Use word and gap log odds from kaldi_margin_fit",
     )
     parser.add_argument(
         "--calibrate-en", choices=("single", "fast"), help="Reweight complete English word lattices"
@@ -657,6 +675,7 @@ if __name__ == "__main__":
         english_class_topic=args.english_class_topic,
         english_topic=args.english_topic,
         english_previous=args.english_previous,
+        english_margin=args.english_margin,
         syntax_hours=args.syntax_hours,
         clean460=args.clean460,
     )

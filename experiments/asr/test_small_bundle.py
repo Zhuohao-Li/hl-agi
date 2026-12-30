@@ -18,6 +18,14 @@ def test_syntax_requires_lattice_calibration(tmp_path):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_topic=tmp_path)
     with pytest.raises(ValueError, match="--english-topic"):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_previous=True)
+    with pytest.raises(ValueError, match="--english-syntax"):
+        small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_margin=tmp_path)
+    bad = tmp_path / "margin.bin"
+    bad.write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="word and gap"):
+        small_bundle.build(
+            tmp_path / "model.pyz", 48_000_000, english_margin=bad, english_syntax=True
+        )
     with pytest.raises(ValueError, match="--syntax-hours"):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, syntax_hours=460)
     with pytest.raises(ValueError, match="100 or 460"):
@@ -323,6 +331,10 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
     (assets / "en_graph" / small_lex.NAME).write_bytes(b"new words")
     (assets / "en_graph/calibrate").write_text("fast\n")
     (assets / "en_graph/previous.bin").write_bytes(b"previous")
+    assert "kaldi_margin" not in small_bundle._runtime_modules(assets)
+    (assets / "en_graph/syntax.bin").write_bytes(b"syntax")
+    (assets / "en_graph/margin.bin").write_bytes(b"odds")
+    assert {"kaldi_margin", "kaldi_syntax"} <= set(small_bundle._runtime_modules(assets))
     basis = bytes(range(80)) * (40 * 41)
     (assets / "acoustic/en.basis").write_bytes(basis)
     app = tmp_path / "extended.pyz"
@@ -364,6 +376,7 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
     assert events == ["sat", "grammar", "lm", "extend", "compile", "basis"]
     assert (root / "data/lang_fourgram/calibrate").read_text() == "fast\n"
     assert (root / "data/lang_fourgram/previous.bin").read_bytes() == b"previous"
+    assert (root / "data/lang_fourgram/margin.bin").read_bytes() == b"odds"
     with pytest.raises(ValueError, match="calibration"):
         small_bundle.build(app, 1000, calibration="single")
     with pytest.raises(ValueError, match="calibration"):

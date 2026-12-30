@@ -57,6 +57,7 @@ def _graph(name, work, seeds, bin_dir):
             "syntax.bin",
             "topic.bin",
             "previous.bin",
+            "margin.bin",
             "tri.bin",
             "special.bin",
         ):

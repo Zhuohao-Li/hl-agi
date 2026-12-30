@@ -216,7 +216,7 @@ def test_edit_distance_extends_past_machine_word():
             assert fit._distances(seq)(other) == edits(seq, other)
 
 
-@pytest.mark.parametrize("syntax", [False, True])
+@pytest.mark.parametrize("syntax", [False, True, "margin"])
 def test_native_pipeline_without_labels_then_offline_fit(recipe, monkeypatch, syntax):
     local = kaldi_setup.BASE / "env/bin"
     if (local / "lattice-expand-ngram").is_file():
@@ -235,6 +235,12 @@ def test_native_pipeline_without_labels_then_offline_fit(recipe, monkeypatch, sy
             np.zeros((7, 7, 7)),
         )
         (recipe / "data/lang_fourgram/syntax.bin").write_bytes(table)
+        if syntax == "margin":
+            from experiments.asr import kaldi_margin
+
+            (recipe / "data/lang_fourgram/margin.bin").write_bytes(
+                kaldi_margin.MAGIC + bytes(8 * kaldi_margin.WIDTH)
+            )
     monkeypatch.setattr(rank.kaldi_gate, "by_utterance", lambda *_: {"u": True})
     sat = recipe / "exp/sat/decode_fourgram_tiny"
     sat.mkdir(parents=True)
