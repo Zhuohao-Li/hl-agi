@@ -45,6 +45,7 @@ def test_pair_by_speaker_partition_and_check_protocol(tmp_path):
         ("mmi12", "en", 2564, 313, 277, 264),
         ("mmi4", "zh", 1735, 227, 174, 181),
         ("mmi4-refined", "zh", 1735, 227, 166, 181),
+        ("context", "en", 2564, 313, 222, 215),
     ],
 )
 def test_development_replay(variant, lang, n, previous, isolated, offline):
@@ -196,3 +197,25 @@ def test_mandarin_refinement_with_mmi_only_changes_isolated_results():
         for a, b in zip(before, csv.DictReader(stream), strict=True):
             for key in ("id", "reference", "offline", "offline_length"):
                 assert a[key] == b[key]
+
+
+def test_word_context_on_disjoint_readings_from_the_same_40_readers():
+    directory = Path(__file__).parent
+    with (directory / "context-development-en.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    ids = {r["id"] for r in rows}
+    assert len(ids) == len(rows) == 480
+    for filename in ("context-confirm-en.csv", "mmi-validation-en.csv"):
+        with (directory / filename).open() as stream:
+            assert ids.isdisjoint(r["id"] for r in csv.DictReader(stream))
+    with (directory / "short-words-en.csv").open() as stream:
+        arbiter = {r["id"]: r["original"] for r in csv.DictReader(stream)}
+    assert {r["id"]: r["original"] for r in rows if r["sample"] == "arbiter"} == arbiter
+    for name, expected in (
+        ("arbiter", (5407, 503, 492, (11, 27, 2))),
+        ("reserve", (4603, 443, 439, (8, 29, 3))),
+    ):
+        subset = [r for r in rows if r["sample"] == name]
+        assert list(Counter(r["id"].split("-")[0] for r in subset).values()) == [6] * 40
+        assert impact(subset, "en", "original", "context")[:4] == expected
+    assert impact(rows, "en", "original", "context")[:4] == (10010, 946, 931, (17, 19, 4))
