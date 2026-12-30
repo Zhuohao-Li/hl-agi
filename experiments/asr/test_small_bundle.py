@@ -314,7 +314,11 @@ def test_mmi_only_replaces_requested_main_model(tmp_path, monkeypatch, languages
     def skip(*args, **kwargs):
         pass
 
-    def packed(work, sat, lang):
+    reads = []
+
+    def packed(work, sat, lang, *, raw_base=None):
+        if raw_base is not None:
+            reads.append((lang, raw_base))
         assert work == tmp_path / lang
         assert sat == small_bundle.BASE / small_run.ROOTS[lang] / "exp/sat"
         return lang.encode()
@@ -344,6 +348,7 @@ def test_mmi_only_replaces_requested_main_model(tmp_path, monkeypatch, languages
 
     monkeypatch.setattr(small_bundle.small_acoustic, "pack_relative", relative)
     small_bundle.build(app, 1000, english_step=24, mmi=fits.get("en"), mmi_zh=fits.get("zh"))
+    assert reads == ([("en", small_bundle.BASE)] if "en" in languages else [])
     with ZipFile(app) as z:
         assert z.read("acoustic/en.sat") == b"relative"
         assert z.read("acoustic/zh.sat") == (b"zh" if "zh" in languages else b"original")

@@ -168,6 +168,23 @@ def test_export_keeps_original_transition_bytes_and_only_updates_gmm(tmp_path, t
         mmi.packed(tmp_path, sat)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_float_model_consumer_detects_changes_below_sat1_precision(tmp_path, training, legacy):
+    sat, _ = training
+    payload = mmi.export(tmp_path, tmp_path)
+    if legacy:
+        (tmp_path / "export/model.sha256").unlink()
+    assert mmi.packed(tmp_path, sat, raw_base=tmp_path) == payload
+    target = tmp_path / "export/exp/sat"
+    original = (target / "final.mdl").read_bytes()
+    changed = _model(0.2000002)
+    assert original != changed
+    (target / "final.mdl").write_bytes(changed)
+    assert mmi.small_acoustic.pack(target) == payload
+    with pytest.raises(ValueError, match="full-precision"):
+        mmi.packed(tmp_path, sat, raw_base=tmp_path)
+
+
 def test_different_transitions_or_tree_never_export(tmp_path, training, monkeypatch):
     sat, model = training
     monkeypatch.setattr(mmi.subprocess, "check_output", lambda args: args[2].read_bytes())

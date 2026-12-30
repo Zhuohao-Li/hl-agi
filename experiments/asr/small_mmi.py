@@ -6,6 +6,7 @@ import hashlib
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import kaldi_setup, small_acoustic, small_mmi_audit
 
@@ -234,10 +235,15 @@ def _check_train(work, lang):
                     raise ValueError("Changed clean-460 MMI training partition")
 
 
+def _binary(base, sat, mmi, dest):
+    subprocess.run(
+        [base / "env/bin/gmm-copy", "--binary=true", mmi / "final.mdl", dest], check=True
+    )
+    return _preserve_header((sat / "final.mdl").read_bytes(), dest.read_bytes())
+
+
 def export(base, work, lang="en"):
     """Convert the completed text model to one compatible SAT model, no extra decoder."""
-    from tempfile import TemporaryDirectory
-
     sat, mmi = work / "exp/sat", work / "exp/mmi"
     _check_origin(sat, mmi)
     if not (sat / ".complete").read_bytes().strip():
@@ -260,12 +266,9 @@ def export(base, work, lang="en"):
         target.mkdir(parents=True)
         for name in (".complete", "tree", "final.mat", "splice_opts", "cmvn_opts", "final.alimdl"):
             shutil.copyfile(sat / name, target / name)
-        binary = root / "converted.mdl"
-        subprocess.run(
-            [base / "env/bin/gmm-copy", "--binary=true", mmi / "final.mdl", binary], check=True
-        )
-        boosted = _preserve_header((sat / "final.mdl").read_bytes(), binary.read_bytes())
+        boosted = _binary(base, sat, mmi, root / "converted.mdl")
         (target / "final.mdl").write_bytes(boosted)
+        (root / "export/model.sha256").write_text(hashlib.sha256(boosted).hexdigest() + "\n")
         payload = small_acoustic.pack(target)
         (root / asset).write_bytes(payload)
         (root / "export").rename(work / "export")
@@ -273,12 +276,25 @@ def export(base, work, lang="en"):
     return payload
 
 
-def packed(work, original_sat, lang="en"):
+def packed(work, original_sat, lang="en", *, raw_base=None):
     """Require the compact replacement to retain the original graph and SI model."""
     target = work / "export/exp/sat"
     _check_origin(original_sat, target)
     if (original_sat / "final.alimdl").read_bytes() != (target / "final.alimdl").read_bytes():
         raise ValueError("Changed alignment model")
+    # Two different float models can produce the exact same SAT1 bytes.
+    # sMBR and SAT2 consume those original floats. For exports predating
+    # the digest, regenerate the binary from the discriminative fit.
+    stamp = work / "export/model.sha256"
+    if stamp.exists() or raw_base is not None:
+        if stamp.exists():
+            expected = stamp.read_text().strip()
+        else:
+            with TemporaryDirectory() as tmp:
+                raw = _binary(raw_base, original_sat, work / "exp/mmi", Path(tmp) / "converted.mdl")
+                expected = hashlib.sha256(raw).hexdigest()
+        if hashlib.sha256((target / "final.mdl").read_bytes()).hexdigest() != expected:
+            raise ValueError("Changed full-precision MMI export")
     payload = small_acoustic.pack(target)
     if payload != (work / _payload(lang)).read_bytes():
         raise ValueError("Inconsistent MMI export")

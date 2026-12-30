@@ -169,7 +169,7 @@ def build(
                     from . import small_mmi
 
                     # Quantize the original floats only after validating the unmodified export.
-                    small_mmi.packed(mmi, sat, lang="en")
+                    small_mmi.packed(mmi, sat, lang="en", raw_base=BASE)
                     sat = mmi / "export/exp/sat"
                 data = small_acoustic.pack_relative(sat, english_step, 2 * english_step)
             elif fits.get(name) is not None:

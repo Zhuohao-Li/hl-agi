@@ -41,7 +41,7 @@ def prepare(base, source, work):
     if not stamp.strip() or stamp != (sat / ".complete").read_bytes():
         raise ValueError("Changed SAT training manifest")
     small_mmi._check_origin(sat, mmi)
-    small_mmi.packed(source, sat)  # Check SAT lineage, SI model and packed bMMI export.
+    small_mmi.packed(source, sat, raw_base=base)
     work.mkdir(parents=True)
     kaldi_setup.configure(work, "en", base / "source", base / "env/bin")
     dest = work / "exp/sat"
