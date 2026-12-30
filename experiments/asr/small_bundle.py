@@ -114,6 +114,7 @@ def build(
     english_syntax=False,
     clean460=False,
     english_topic=None,
+    syntax_hours=None,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -125,6 +126,8 @@ def build(
         raise ValueError("--word-pairs requires --lexicon")
     if english_topic is not None and not english_syntax:
         raise ValueError("--english-topic requires --english-syntax")
+    if syntax_hours is not None and (not english_syntax or syntax_hours not in (100, 460)):
+        raise ValueError("--syntax-hours requires --english-syntax and 100 or 460")
     if english_syntax and calibration is None:
         raise ValueError("--english-syntax requires --calibrate-en")
     if calibration is not None and (
@@ -191,7 +194,7 @@ def build(
                         _pack_syntax(
                             assets / "en_graph",
                             root / "data/lang_books/words.txt",
-                            clean460=clean460,
+                            clean460=clean460 if syntax_hours is None else syntax_hours == 460,
                             topic=english_topic,
                         )
                     if word_pairs:
@@ -218,6 +221,12 @@ if __name__ == "__main__":
         "--clean460", action="store_true", help="Use clean-460 English SAT and its speaker basis"
     )
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
+    parser.add_argument(
+        "--syntax-hours",
+        type=int,
+        choices=(100, 460),
+        help="Override the English transcript partition for class counts only",
+    )
     parser.add_argument(
         "--english-topic",
         type=Path,
@@ -278,6 +287,7 @@ if __name__ == "__main__":
         calibration=args.calibrate_en,
         english_syntax=args.english_syntax,
         english_topic=args.english_topic,
+        syntax_hours=args.syntax_hours,
         clean460=args.clean460,
     )
     print(dict(sizes), sizes.total(), "bytes")

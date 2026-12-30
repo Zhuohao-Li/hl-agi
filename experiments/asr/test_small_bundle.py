@@ -16,6 +16,12 @@ def test_syntax_requires_lattice_calibration(tmp_path):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_syntax=True)
     with pytest.raises(ValueError, match="--english-syntax"):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_topic=tmp_path)
+    with pytest.raises(ValueError, match="--syntax-hours"):
+        small_bundle.build(tmp_path / "model.pyz", 48_000_000, syntax_hours=460)
+    with pytest.raises(ValueError, match="100 or 460"):
+        small_bundle.build(
+            tmp_path / "model.pyz", 48_000_000, english_syntax=True, syntax_hours=200
+        )
 
 
 @pytest.mark.parametrize("clean460", [False, True])
