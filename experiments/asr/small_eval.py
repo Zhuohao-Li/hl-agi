@@ -194,6 +194,11 @@ def recognize(
     if first_pass and (sessions or stage == "score"):
         raise ValueError("First-pass reuse requires a new isolated decode")
     data = BASE / lang / "data" / split
+    return _search(base, data, lang, split, work, nj, stage, blend, sessions, first_pass)
+
+
+def _search(base, data, lang, split, work, nj, stage, blend=False, sessions=False, first_pass=None):
+    """Share the reference-free search and provenance checks with dev-clean."""
     models = {"primary": base / PRIMARY[lang]}
     if blend:
         models["secondary"] = base / "tree/zh"
