@@ -74,9 +74,22 @@ def _archives(folder):
 
 
 def verify(folder):
+    folder = Path(folder).resolve()
     stamp = folder / "archives.sha256"
     if not stamp.is_file() or stamp.read_text().strip() != _archives(folder):
         raise ValueError("Missing or changed independent feature archives")
+    # A copied SCP still contains the original absolute paths. Check that the
+    # decoder will read the two archives whose hashes were actually verified.
+    for name, keys in (("feats", "utt2spk"), ("cmvn", "spk2utt")):
+        offsets = _table(folder / f"{name}.scp")
+        archive = folder / f"{name}.ark"
+        length = archive.stat().st_size
+        if not offsets or offsets.keys() != _table(folder / keys).keys():
+            raise ValueError(f"Mismatched {name} keys")
+        for record in offsets.values():
+            path, _, offset = record.rpartition(":")
+            if path != str(archive) or not offset.isdecimal() or int(offset) >= length:
+                raise ValueError(f"Invalid or nonlocal {name} archive offset")
 
 
 def prepare(data, target, config, *, pitch_config=None, reuse=False):
@@ -97,6 +110,7 @@ def prepare(data, target, config, *, pitch_config=None, reuse=False):
             _table(target / name) != rows for name, rows in tables.items()
         ):
             raise ValueError("Changed source recordings, groups or feature config")
+        verify(target)
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as stage:

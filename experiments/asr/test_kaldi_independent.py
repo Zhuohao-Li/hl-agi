@@ -1,5 +1,6 @@
 """The per-WAV feature path must never read reference data or execute WAV scripts."""
 
+import shutil
 import wave
 
 import pytest
@@ -21,6 +22,29 @@ def example(tmp_path):
     config = tmp_path / "mfcc.conf"
     config.write_text("--use-energy=false\n")
     return data, tmp_path / "out", config
+
+
+def test_archive_identity_survives_links_but_not_stale_copied_offsets(example):
+    data, dest, _ = example
+    shutil.copytree(data, dest)
+    (dest / "source.sha256").write_text("origin")
+    stamp = dest / "archives.sha256"
+    for name, keys in (("feats", ["a", "b"]), ("cmvn", ["s1", "s2"])):
+        path = dest.resolve() / f"{name}.ark"
+        path.write_bytes(b"abc")
+        independent._write(dest / f"{name}.scp", {k: f"{path}:{i}" for i, k in enumerate(keys)})
+    stamp.write_text(independent._archives(dest))
+    linked = dest.parent / "linked"
+    linked.symlink_to(dest)
+    independent.verify(linked)
+    copy = dest.parent / "copy"
+    shutil.copytree(dest, copy)
+    with pytest.raises(ValueError, match="nonlocal"):
+        independent.verify(copy)
+    (dest / "cmvn.scp").write_text("s1 bad-offset\n")
+    stamp.write_text(independent._archives(dest))
+    with pytest.raises(ValueError, match="keys"):
+        independent.verify(dest)
 
 
 @pytest.mark.parametrize(
