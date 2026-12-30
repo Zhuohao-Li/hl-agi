@@ -1,4 +1,4 @@
-"""Train a compact boosted-MMI GMM from English deep or Mandarin context SAT."""
+"""Train a compact boosted-MMI GMM from English deep/clean-460 or Mandarin context SAT."""
 
 import argparse
 import gzip
@@ -90,21 +90,38 @@ def _filter_train(data, nj, missing):
     return digest
 
 
-def prepare(base, work, lang="en"):
-    """Use only existing train alignments. Keep all recipe writes private."""
+def _training_roots(base, lang, clean460):
     if lang not in ("en", "zh"):
         raise ValueError("Expected en or zh")
+    if clean460:
+        if lang != "en":
+            raise ValueError("--clean460 requires English")
+        from . import kaldi_clean_fit
+
+        source = base / kaldi_clean_fit.WORK
+        sat = kaldi_clean_fit.completed_sat(base)
+        kaldi_clean_fit.transcripts(source)
+        return source, sat, sat
     source = base / (TRAIN if lang == "en" else "context/zh")
     sat = source / "exp/sat"
     graph = base / GRAPH if lang == "en" else sat
+    return source, sat, graph
+
+
+def prepare(base, work, lang="en", *, clean460=False):
+    """Use only existing train alignments. Keep all recipe writes private."""
+    source, sat, graph = _training_roots(base, lang, clean460)
     stamp = (source / "train.sha256").read_bytes()
     if not stamp.strip() or any((p / ".complete").read_bytes() != stamp for p in (sat, graph)):
         raise ValueError("Inconsistent training manifest")
-    if lang == "en":
+    if lang == "en" and sat != graph:
         for name in ("tree", "final.mat", "final.mdl", "final.alimdl"):
             if (sat / name).read_bytes() != (graph / name).read_bytes():
                 raise ValueError(f"Expanded graph disagrees with trained SAT model: {name}")
-    elif hashlib.sha256((source / "data/train/text").read_bytes()).hexdigest() != ZH_TEXT:
+    if (
+        lang == "zh"
+        and hashlib.sha256((source / "data/train/text").read_bytes()).hexdigest() != ZH_TEXT
+    ):
         raise ValueError("Changed AISHELL training partition")
     missing = ZH_MISSING if lang == "zh" else {}
     nj, clips, frames = _check_alignments(source, base / "env/bin", missing=missing)
@@ -151,11 +168,11 @@ def recipe(text, lang="en", *, updates=4):
     return text.replace(old, opts).replace(steps, f"--boost 0.05 --num-iters {updates}")
 
 
-def fit(base, work, jobs, lang="en", *, updates=4):
-    if not 1 <= jobs <= 9:
-        raise ValueError("Use 1–9 parallel jobs")
+def fit(base, work, jobs, lang="en", *, updates=4, clean460=False):
+    if type(jobs) is not int or jobs < 1:
+        raise ValueError("Expected positive parallel job count")
     script = recipe(SCRIPT.read_text(), lang, updates=updates)
-    prepare(base, work, lang)
+    prepare(base, work, lang, clean460=clean460)
     subprocess.run(["bash", "-c", script, SCRIPT, str(jobs)], cwd=work, check=True)
 
 
@@ -198,6 +215,20 @@ def _check_train(work, lang):
             raise ValueError("Changed MMI training partition")
     elif stamp.exists():
         raise ValueError("Mandarin MMI workspace requires --lang zh")
+    elif lang == "en":
+        from . import kaldi_clean_fit
+
+        if (work / "exp/sat/.complete").read_text().strip() == kaldi_clean_fit.COMBINED:
+            # sMBR copies the verified denominator partition to its own train directory.
+            paths = (
+                ("train",) if (work / "exp/mmi").is_symlink() else ("data/train", "exp/mmi/train")
+            )
+            for path in paths:
+                if (
+                    hashlib.sha256((work / path / "text").read_bytes()).hexdigest()
+                    != kaldi_clean_fit.TRAIN_TEXT
+                ):
+                    raise ValueError("Changed clean-460 MMI training partition")
 
 
 def export(base, work, lang="en"):
@@ -255,13 +286,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="Fresh training directory, e.g. runs/hl-mmi/en")
     parser.add_argument("--lang", choices=("en", "zh"), default="en")
+    parser.add_argument("--clean460", action="store_true", help="Reuse clean-460 SAT alignments")
     parser.add_argument("--jobs", type=int, default=9, help="Maximum parallel recipe jobs")
     parser.add_argument("--updates", type=int, choices=small_mmi_audit.UPDATE_COUNTS, default=4)
     parser.add_argument("--export-only", action="store_true", help="Use a completed training run")
     args = parser.parse_args()
     work = args.work.resolve()
     if not args.export_only:
-        fit(kaldi_setup.BASE, work, args.jobs, args.lang, updates=args.updates)
+        fit(
+            kaldi_setup.BASE,
+            work,
+            args.jobs,
+            args.lang,
+            updates=args.updates,
+            clean460=args.clean460,
+        )
+    elif args.clean460:
+        _, sat, _ = _training_roots(kaldi_setup.BASE, args.lang, True)
+        _check_origin(sat, work / "exp/sat")
     counts = small_mmi_audit.audit(work, updates=args.updates)
     print("MMI training coverage", counts, flush=True)
     data = export(kaldi_setup.BASE, work, args.lang)

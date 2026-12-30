@@ -27,6 +27,37 @@ def test_narrow_search_retains_updates_and_isolation():
         mmi.recipe(original, updates=0)
 
 
+def test_clean460_mmi_uses_its_own_graph_and_exact_transcripts(tmp_path, monkeypatch):
+    from experiments.asr import kaldi_clean_fit as clean
+
+    root = tmp_path / clean.WORK
+    sat = root / "exp/sat"
+    sat.mkdir(parents=True)
+    for file in (root / "train.sha256", sat / ".complete"):
+        file.write_text(clean.COMBINED + "\n")
+    data = b"utt-1 hello world\n"
+    monkeypatch.setattr(clean, "TRAIN_TEXT", hashlib.sha256(data).hexdigest())
+    for path in ["data/train", "exp/mmi/train"]:
+        train = root / path
+        train.mkdir(parents=True)
+        (train / "text").write_bytes(data)
+    assert mmi._training_roots(tmp_path, "en", True) == (root, sat, sat)
+    assert mmi._training_roots(tmp_path, "en", False)[2] == tmp_path / mmi.GRAPH
+    with pytest.raises(ValueError, match="English"):
+        mmi._training_roots(tmp_path, "zh", True)
+    mmi._check_train(root, "en")
+    (train / "text").write_bytes(b"utt-1 changed\n")
+    with pytest.raises(ValueError, match="clean-460"):
+        mmi._check_train(root, "en")
+    (root / "exp/mmi").rename(root / "exp/smbr")
+    (root / "exp/mmi").symlink_to("smbr")
+    (root / "train").symlink_to("data/train")
+    mmi._check_train(root, "en")
+    (root / "train/text").write_bytes(b"utt-1 changed\n")
+    with pytest.raises(ValueError, match="clean-460"):
+        mmi._check_train(root, "en")
+
+
 def test_preflight_checks_each_utterance_and_frame(tmp_path, monkeypatch):
     subset = tmp_path / "data/train/split1/1"
     subset.mkdir(parents=True)
