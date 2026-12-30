@@ -13,6 +13,8 @@
 | [LibriSpeech test-clean](experiments/asr/kaldi-official-en.csv) | 2,620 | **11.90% WER** | 21.12% → 10.51% |
 | [AISHELL-1 test](experiments/asr/kaldi-official-zh.csv) | 7,176 | **16.31% CER** | 27.54% → 15.33% |
 
+[98.16 MB 中英文离线包](experiments/asr/SMALL.md)含代码、配置和两种语言的紧凑模型，完整测试为 **12.56% WER、16.32% CER**，分别比上表多 0.66 和 0.01 个百分点。运行时还需 Kaldi/OpenFst 等通用依赖。构图产生临时文件，若保留缓存以便重复听写，本机额外占用约 1.61 GB。
+
 [完整报告和本地听写](experiments/asr/OFFICIAL.md) · [模型与规则对照](experiments/asr/CORPUS.md) · [短会话历史适配](experiments/asr/OFFICIAL.md#短会话适配)
 
 英文用 100.17 小时语音重建三音素树，采用单路四元重排。普通话用 149.78 小时训练清单，结合基频、说话人变换和双路候选。两种语言共用 40,370 字节的压缩 Python 客户端源码，英文与普通话的模型、解码图和语言表分别约 1,665 MiB 和 878 MiB，另需运行库。英文完整测试还未达到个位数 WER。
