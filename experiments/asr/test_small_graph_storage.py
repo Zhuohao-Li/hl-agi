@@ -61,3 +61,25 @@ def test_trigram_bitmap_restores_sorted_counts_and_large_values():
     assert storage._trigrams(vocab, lm, compact, True) == data
     missing = np.array([4, 4, 4, 1], "<u2").tobytes()
     assert storage._trigrams(vocab, lm, missing, False) == missing
+
+
+def test_sparse_prior_ranked_counts(tmp_path):
+    from experiments.asr import small_zh_prior
+
+    labels = ["<eps>", "<unk>", "一", "二", "三", "四", "#0", "<s>", "</s>"]
+    vocab = {word: i for i, word in enumerate(labels)}
+    tables = small_zh.lm._counts(["一二三四", "一二一四", "三二", "三二三四", "一二"], vocab)
+    lm = bytes(36) + small_zh._encode(tables, vocab)
+    prior = small_zh_prior.encode(lm, [np.linspace(0.3, 0.8, len(k)) for k, c in tables])
+    raw = np.array([[2, 3, 7, 255], [3, 4, 2, 1], [3, 4, 4, 23000]], "<u2").T.tobytes()
+    packed = storage._trigrams(vocab, lm, raw, False, prior)
+    assert storage._trigrams(vocab, lm, packed, True, prior) == raw
+    with pytest.raises(ValueError, match="Wrong prior"):
+        storage._trigrams(vocab, lm, packed, True, b"bad")
+
+    # Two different priors can reference the same vocabulary and suffix seed.
+    path = tmp_path / "zh_lm/prior.xz"
+    path.parent.mkdir()
+    path.write_bytes(prior)
+    with pytest.raises(ValueError, match="Mismatched"):
+        storage.restore("zh_graph/graph.xz", b"GSH2" + bytes(32), tmp_path)

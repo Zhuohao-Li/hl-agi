@@ -10,6 +10,8 @@ import numpy as np
 from . import small_graph, small_graph_en, small_lex, small_lex_storage, small_zh
 
 _MAGIC = b"GSH1"
+_RANKED = b"GSH2"
+_PRIOR = "zh_lm/prior.xz"
 _RARE = "en_graph/rare.xz"
 _GRAPH = {"en_graph/graph.xz": "en_graph/rare.xz", "zh_graph/graph.xz": "zh_lm/suffix.kn"}
 
@@ -31,12 +33,28 @@ def _lexicon(words, phones, rare):
     return small_lex._lexicon(small_lex._homophones(seqs, first)[1], words, phones)
 
 
-def _trigrams(words, lm, data, inverse):
+def _trigrams(words, lm, data, inverse, prior=None):
     # Every training trigram also occurs in the four-gram corpus. Only the
     # subset bitmap and its within-corpus frequencies need to be transmitted.
     base = len(words)
-    keys, freq = small_zh._decode(lm[36:], words)[2]
-    order = np.argsort(freq, kind="stable")
+    tables = small_zh._decode(lm[36:], words)
+    keys, freq = tables[2]
+    if prior is None or not len(keys):
+        order = np.argsort(freq, kind="stable")
+    else:
+        # Sparse four-gram seeds omit most counts. Given a similar number of
+        # continuations, larger stored probability masses predict larger counts.
+        from . import small_zh_prior
+
+        if not prior.startswith(small_zh_prior.MAGIC + small_zh_prior._digest(lm)):
+            raise ValueError("Wrong prior for shared graph")
+        start = len(tables[0][0]) + len(tables[1][0])
+        scores = np.frombuffer(lzma.decompress(prior[37:]), "u1", len(keys), start)
+        history = keys // base
+        offsets = np.r_[0, np.flatnonzero(history[1:] != history[:-1]) + 1, len(keys)]
+        widths = np.diff(offsets)
+        bins = np.repeat(np.floor(np.log2(widths)).astype("u1"), widths)
+        order = np.lexsort((scores, bins))
     if not inverse:
         b, c, a, n = np.frombuffer(data, "<u2").reshape(4, -1).astype("u8")
         src = (a * base + b) * base + c
@@ -62,7 +80,7 @@ def _trigrams(words, lm, data, inverse):
     return np.array([b, c, a, n], "<u2")[:, original].tobytes()
 
 
-def _convert(raw, side, inverse):
+def _convert(raw, side, inverse, prior=None):
     stream, out = BytesIO(raw), BytesIO()
     header = stream.read(38)
     if len(header) != 38 or header[:6] not in (b"HLG1EN", b"HLG1ZH"):
@@ -89,7 +107,7 @@ def _convert(raw, side, inverse):
         if name == "G.fst" and not en:
             if side[:36] != small_zh.MAGIC + digest:
                 raise ValueError("Wrong Mandarin vocabulary")
-            piece = _trigrams(words, side, piece, inverse)
+            piece = _trigrams(words, side, piece, inverse, prior)
             if not inverse and len(piece) >= n:
                 return raw
         out.write(struct.pack("<I", len(piece)))
@@ -139,10 +157,15 @@ def store(name, data, assets):
     if not side.is_file() or side.is_symlink():
         return data
     original = lzma.decompress(data)
-    shared = _convert(original, side.read_bytes(), False)
+    prior = None
+    p = assets / _PRIOR
+    if name == "zh_graph/graph.xz" and p.is_file() and not p.is_symlink():
+        prior = p.read_bytes()
+    shared = _convert(original, side.read_bytes(), False, prior)
     if shared is original:
         return data
-    result = _MAGIC + lzma.compress(shared)
+    header = _RANKED + hashlib.sha256(prior).digest() if prior is not None else _MAGIC
+    result = header + lzma.compress(shared)
     if len(result) >= len(data) or restore(name, result, assets) != data:
         return data
     return result
@@ -151,11 +174,16 @@ def store(name, data, assets):
 def restore(name, data, assets):
     if name == _RARE and data.startswith(small_lex_storage.MAGIC):
         return _pronunciations(data, assets, True)
-    if name not in _GRAPH or not data.startswith(_MAGIC):
+    if name not in _GRAPH or not data.startswith((_MAGIC, _RANKED)):
         return data
-    shared = lzma.decompress(data[len(_MAGIC) :])
+    prior = None
+    if data.startswith(_RANKED):
+        prior = (assets / _PRIOR).read_bytes()
+        if data[4:36] != hashlib.sha256(prior).digest():
+            raise ValueError("Mismatched shared graph prior")
+    shared = lzma.decompress(data[36 if prior is not None else 4 :])
     side = (assets / _GRAPH[name]).read_bytes()
-    return lzma.compress(_convert(shared, side, True))
+    return lzma.compress(_convert(shared, side, True, prior))
 
 
 def restore_graphs(assets):
