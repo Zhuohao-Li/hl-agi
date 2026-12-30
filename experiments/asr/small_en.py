@@ -1,0 +1,244 @@
+"""Prune an English Kaldi 4-gram into quantized phrase lists.
+
+Only packing sees the original OpenSLR 11 LM. Traverse the trie in breadth-first
+order, keeping a phrase only under a retained prefix. Repeated phrases share
+their history. At deployment rebuild Kaldi's relative addresses, leaf flags and
+sorted outgoing arcs from per-prefix counts and gaps in word frequency rank.
+The larger G.carpa is scratch for the existing lattice rescorer.
+
+Binary layout follows Kaldi src/lm/const-arpa-lm.{h,cc} (new little-endian
+format, 16-bit vocabulary IDs, no pointer overflow for these models).
+"""
+
+import hashlib
+import struct
+import zlib
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+_HEAD = b"\0B<ConstArpaLm> <LmInfo> "
+_STATES = b"</LmInfo> <LmStates> \x08"
+_UNIGRAM = b"</LmStates> <LmUnigram> \x04"
+_END = b"</LmUnigram> <LmOverflow> \x04\0\0\0\0</LmOverflow> </ConstArpaLm> "
+_NAME = "english.lm"
+_INFO = struct.Struct("<BiBiBiBi")
+
+
+def _expect(f, marker):
+    if f.read(len(marker)) != marker:
+        raise ValueError("Unexpected Kaldi LM layout")
+
+
+def _read(path):
+    with path.open("rb") as f:
+        _expect(f, _HEAD)
+        info = f.read(_INFO.size)
+        fields = _INFO.unpack(info)
+        if fields[::2] != (4,) * 4 or fields[-1] != 4:
+            raise ValueError("Expected a four-gram")
+        _expect(f, _STATES)
+        (n,) = struct.unpack("<q", f.read(8))
+        if not 0 < n < (1 << 30):
+            raise ValueError("Unsupported state block size")
+        states = np.memmap(path, mode="r", dtype="<i4", offset=f.tell(), shape=(n,))
+        f.seek(4 * n, 1)
+        _expect(f, _UNIGRAM)
+        (size,) = struct.unpack("<i", f.read(4))
+        if not 0 < size < 65536 or not all(0 < i < size for i in fields[1:6:2]):
+            raise ValueError("Unsupported vocabulary IDs")
+        # Kaldi stores one plus each unigram offset. Zero means absent.
+        address = np.fromfile(f, "<i8", size).astype("i4") - 1
+        _expect(f, _END)
+        return info, states, address
+
+
+def _owners(count):
+    return np.repeat(np.arange(len(count), dtype="i4"), count)
+
+
+def _arcs(address, count, owner):
+    # Three header cells per state; then two cells per child (word, code).
+    base = address + 3 - 2 * (np.cumsum(count, dtype="i4") - count)
+    return base[owner] + 2 * np.arange(len(owner), dtype="i4")
+
+
+def _children(states, address):
+    count = np.where(address >= 0, states[address + 2], 0)
+    owner = _owners(count)
+    arc = _arcs(address, count, owner)
+    words = states[arc].astype("u2")
+    code = states[arc + 1]
+    # Odd means relative pointer. Even means an inline log probability.
+    child = np.where(code & 1, address[owner] + (code >> 1), -1)
+    prob = np.where(code & 1, states[child], code).view("f4")
+    return owner, words, prob, child
+
+
+def _encode(words, logp, count=None, backoff=None):
+    parts = []
+    delta = np.diff(words, prepend=np.uint16(0))
+    if count is not None:
+        starts = (np.cumsum(count, dtype="i4") - count)[count > 0]
+        delta[starts] = words[starts]
+        # Most contexts have no continuation. Reserve 255 for larger lists.
+        parts.extend([count.clip(max=255).astype("u1"), count[count >= 255].astype("<u2")])
+        parts.append((np.rint(-4 * backoff[count > 0]) + 16).clip(0, 255).astype("u1"))
+    parts.extend([delta.astype("u1"), (delta >> 8).astype("u1")])
+    parts.append(np.rint(-4 * logp).clip(0, 255).astype("u1"))
+    data = zlib.compress(b"".join(a.tobytes() for a in parts), 4)
+    return struct.pack("<II", len(words), len(data)) + data
+
+
+def _encode_lm(info, states, address, limit):
+    bos, eos = _INFO.unpack(info)[1:4:2]
+    uni = np.where(address >= 0, states[address], 0).view("f4")
+    words = np.flatnonzero(address >= 0).astype("u2")
+    address = address[words]
+    freq = uni[words]
+    blob = info + struct.pack("<I", len(uni)) + _encode(words, freq)
+    # The start marker's language-model cost is a sentinel. Each sentence
+    # starts as often as it ends, regardless of that sentinel.
+    freq[words == bos] = uni[eos]
+    for order, fraction in enumerate((0.36, 0.30, 0.34), 2):
+        owner, ids, prob, child = _children(states, address)
+        if order == 2:
+            # Continuation unigrams underestimate frequent function words.
+            # Estimate their use with three passes over the bigram transitions.
+            prior = pi = np.exp(freq)
+            transition = np.exp(prob)
+            for _ in range(3):
+                visits = np.bincount(ids, weights=pi[owner] * transition, minlength=len(uni))
+                visits[bos] = visits[eos]
+                pi = visits[words] + 0.2 * prior
+                pi /= pi.sum()
+            del transition
+            freq = np.log(pi.clip(min=1e-12)).astype("f4")
+            ranked = words[np.argsort(-freq, kind="stable")]
+            rank = np.zeros(len(uni), "u2")
+            rank[ranked] = np.arange(len(words))
+            blob += ranked.astype("<u2").tobytes()
+        # Prefer likely phrases. Keep exceptions to a context-free guess,
+        # including unexpectedly rare successions of common words.
+        joint = freq[owner] + prob
+        gain = prob - uni[ids]
+        score = joint + 0.05 * gain.clip(min=0) + 0.15 * (-gain - 1).clip(min=0)
+        k = min(len(ids), max(1, int(limit * fraction)))
+        if k == 0:
+            raise ValueError("No reachable four-gram continuation")
+        selected = np.flatnonzero(score >= np.partition(score, -k)[-k])
+        del gain, score
+        # Parent first, then child rank, so packed gaps are typically small.
+        key = (owner[selected].astype("i8") << 16) + rank[ids[selected]]
+        keep = selected[np.argsort(key)]
+        count = np.bincount(owner[keep], minlength=len(address)).astype("i4")
+        backoff = np.where(address >= 0, states[address + 1], 0).view("f4")
+        blob += _encode(rank[ids[keep]], prob[keep], count, backoff)
+        freq, address = joint[keep], child[keep]
+        del owner, ids, prob, child, joint, key, keep, selected
+    return blob
+
+
+def pack(root, output, budget=47_500_000):
+    """Save one pruned table within the byte budget. Never modify the source."""
+    folder = Path(root) / "data/lang_fourgram"
+    digest = hashlib.sha256((folder / "words.txt").read_bytes()).digest()
+    model = _read(folder / "G.carpa")
+    limit = int(budget * 0.60)
+    while limit > 0:
+        payload = b"EN4A" + digest + _encode_lm(*model, limit)
+        if len(payload) <= budget:
+            Path(output).mkdir(parents=True, exist_ok=True)
+            path = Path(output) / _NAME
+            path.write_bytes(payload)
+            return path
+        limit = int(limit * 0.97 * budget / len(payload))
+    raise ValueError("English language model budget too small")
+
+
+def _decode(f, previous):
+    length, size = struct.unpack("<II", f.read(8))
+    raw = BytesIO(zlib.decompress(f.read(size)))
+    count = backoff = None
+    if previous:
+        count = np.frombuffer(raw.read(previous), "u1").astype("i4")
+        extended = count == 255
+        count[extended] = np.frombuffer(raw.read(2 * extended.sum()), "<u2")
+        if count.sum() != length:
+            raise ValueError("Inconsistent child counts")
+        backoff = np.zeros(previous, "f4")
+        backoff[count > 0] = (
+            16 - np.frombuffer(raw.read((count > 0).sum()), "u1").astype("f4")
+        ) / 4
+    low, high, score = np.frombuffer(raw.read(), "u1").reshape(3, length)
+    words = np.cumsum(low + (high.astype("u2") << 8), dtype="u2")
+    if previous:
+        starts = np.cumsum(count, dtype="i4") - count
+        words -= np.repeat(np.where(starts, words[starts - 1], 0), count)
+    return words, -score.astype("f4") / 4, count, backoff
+
+
+def _write(f, path):
+    info = f.read(_INFO.size)
+    (size,) = struct.unpack("<I", f.read(4))
+    levels = [_decode(f, 0)]
+    words = levels[0][0]
+    ranked = np.frombuffer(f.read(2 * len(words)), "<u2")
+    if not np.array_equal(np.sort(ranked), words):
+        raise ValueError("Invalid word rank permutation")
+    # All unigrams get states. Longer leaves only need the parent arc.
+    offsets = []
+    total = 0
+    for order in range(3):
+        level = _decode(f, len(levels[-1][0]))
+        levels.append(level)
+        count = level[2]
+        widths = 2 * count + (3 * (count > 0) if order else 3)
+        offsets.append(total + np.cumsum(widths, dtype="i4") - widths)
+        total += int(widths.sum())
+    if total >= 1 << 30 or f.read(1):
+        raise ValueError("Invalid English phrase table")
+    states = np.zeros(total, "<i4")
+    for i, off in enumerate(offsets):
+        ids, prob, count, backoff = levels[i + 1]
+        active = count > 0 if i else np.ones(len(count), bool)
+        header = off[active]
+        states[header] = levels[i][1][active].view("i4")
+        states[header + 1] = backoff[active].view("i4")
+        states[header + 2] = count[active]
+        owner = _owners(count)
+        arc = _arcs(off, count, owner)
+        code = prob.view("i4") & -2
+        if i + 1 < len(offsets):
+            inner = levels[i + 2][2] > 0
+            code[inner] = 2 * (offsets[i + 1][inner] - off[owner[inner]]) + 1
+        # Kaldi binary-searches each child list by the original word ID.
+        ids = ranked[ids]
+        order = np.argsort((owner.astype("i8") << 16) + ids)
+        states[arc], states[arc + 1] = ids[order], code[order]
+    uni = np.zeros(size, "<i8")
+    uni[words] = offsets[0] + 1
+    with path.open("wb") as out:
+        out.write(_HEAD + info + _STATES + struct.pack("<q", total))
+        states.tofile(out)
+        out.write(_UNIGRAM + struct.pack("<i", size))
+        uni.tofile(out)
+        out.write(_END)
+
+
+def unpack(source, root, bin_dir):
+    """Rebuild a temporary Kaldi LM after restoring the shared book graph."""
+    words = Path(root) / "data/lang_books/words.txt"
+    digest = hashlib.sha256(words.read_bytes()).digest()
+    output = Path(root) / "data/lang_fourgram"
+    output.mkdir(parents=True, exist_ok=True)
+    with (Path(source) / _NAME).open("rb") as f, TemporaryDirectory(dir=output) as tmp:
+        if f.read(36) != b"EN4A" + digest:
+            raise ValueError("English language model and word IDs do not match")
+        path = Path(tmp) / "G.carpa"
+        _write(f, path)
+        (output / "words.txt").hardlink_to(words.resolve())
+        path.replace(output / path.name)
+    return output
