@@ -126,13 +126,15 @@ def _visit_adjustment(states, address, bow, freq, weight):
     return np.where(n > 0, weight * (proxy - freq), 0)
 
 
-def _encode_lm(info, states, address, limit, *, coverage=False):
+def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False):
     bos, eos = _INFO.unpack(info)[1:4:2]
     uni = np.where(address >= 0, states[address], 0).view("f4")
     words = np.flatnonzero(address >= 0).astype("u2")
     address = address[words]
     freq = uni[words]
-    blob = info + struct.pack("<I", len(uni)) + _encode(words, freq, blocksort=coverage)
+    blob = info + struct.pack("<I", len(uni)) + _encode(words, freq, blocksort=coverage or entropy)
+    if entropy:
+        levels = [(words, freq.copy(), None, None)]
     # Each sentence starts as often as it ends. Ignore the BOS sentinel.
     freq[words == bos] = uni[eos]
     indexes = []
@@ -206,7 +208,11 @@ def _encode_lm(info, states, address, limit, *, coverage=False):
         target = np.log(total.clip(min=0.001) / remain.clip(min=0.001)).astype("f4")
         bow += 0.68 * (np.clip(target, bow, np.maximum(bow, 0)) - bow)
         del total, remain, target, lower_prob
-        blob += _encode(rank[ids[keep]], prob[keep], count, bow, blocksort=coverage)
+        kept_prob = prob[keep]
+        if entropy:
+            levels.append((rank[ids[keep]], kept_prob, count, bow))
+        else:
+            blob += _encode(rank[ids[keep]], kept_prob, count, bow, blocksort=coverage)
         freq, address = joint[keep], child[keep]
 
         if order < 4:
@@ -222,13 +228,18 @@ def _encode_lm(info, states, address, limit, *, coverage=False):
                 del shorter
             keys = (ctx.astype("i8") << 16) + last
             idx = np.argsort(keys).astype("i4")
-            indexes.append((keys[idx], idx, prob[keep], bow))
+            indexes.append((keys[idx], idx, kept_prob, bow))
             del keys, ctx
         del owner, ids, prob, child, joint, keep
+    if entropy:
+        from . import small_en_entropy
+
+        del indexes, shorter, suffix
+        blob += small_en_entropy.encode_body(levels, ranked)
     return blob
 
 
-def pack(root, output, budget=47_500_000, *, coverage=False):
+def pack(root, output, budget=47_500_000, *, coverage=False, entropy=False):
     """Optionally account for the number of followers when selecting phrases."""
     folder = Path(root) / "data/lang_fourgram"
     digest = hashlib.sha256((folder / "words.txt").read_bytes()).digest()
@@ -237,8 +248,13 @@ def pack(root, output, budget=47_500_000, *, coverage=False):
     # buys more entries at the cost of slower offline packing and restoration.
     version = b"EN4B" if coverage else b"EN4A"
     limit = budget * 2845 // 4660 if coverage else budget * 54 // 95
+    if entropy:
+        # The 34 MB setting keeps exactly the same phrase capacity as 46.6 MB in EN4B.
+        version = b"EN4D"
+        limit = budget * 2845 // 3400
     while limit > 0:
-        payload = version + digest + _encode_lm(*model, limit, coverage=coverage)
+        body = _encode_lm(*model, limit, coverage=coverage, entropy=entropy)
+        payload = version + digest + body
         if len(payload) <= budget:
             Path(output).mkdir(parents=True, exist_ok=True)
             path = Path(output) / _NAME
@@ -270,7 +286,7 @@ def _decode(f, previous, decompress=zlib.decompress):
     return words, -score.astype("f4") / 4, count, backoff
 
 
-def _write(f, path, decompress=zlib.decompress):
+def _write(f, path, decompress=zlib.decompress, *, entropy=False):
     info = f.read(_INFO.size)
     (size,) = struct.unpack("<I", f.read(4))
     levels = [_decode(f, 0, decompress)]
@@ -278,13 +294,17 @@ def _write(f, path, decompress=zlib.decompress):
     ranked = np.frombuffer(f.read(2 * len(words)), "<u2")
     if not np.array_equal(np.sort(ranked), words):
         raise ValueError("Invalid word rank permutation")
+    if entropy:
+        from . import small_en_entropy
+
+        levels = small_en_entropy.decode_body(f, levels[0], ranked)
     # All unigrams get states. Longer leaves only need the parent arc.
     offsets = []
     total = 0
     for order in range(3):
-        level = _decode(f, len(levels[-1][0]), decompress)
-        levels.append(level)
-        count = level[2]
+        if not entropy:
+            levels.append(_decode(f, len(levels[-1][0]), decompress))
+        count = levels[order + 1][2]
         widths = 2 * count + (3 * (count > 0) if order else 3)
         offsets.append(total + np.cumsum(widths, dtype="i4") - widths)
         total += int(widths.sum())
@@ -326,12 +346,13 @@ def unpack(source, root, bin_dir):
     output.mkdir(parents=True, exist_ok=True)
     with (Path(source) / _NAME).open("rb") as f, TemporaryDirectory(dir=output) as tmp:
         version = f.read(4)
-        if version not in (b"EN4A", b"EN4B"):
+        if version not in (b"EN4A", b"EN4B", b"EN4D"):
             raise ValueError("Unsupported English language model version")
         if f.read(32) != digest:
             raise ValueError("English language model and word IDs do not match")
         path = Path(tmp) / "G.carpa"
-        _write(f, path, bz2.decompress if version == b"EN4B" else zlib.decompress)
+        codec = zlib.decompress if version == b"EN4A" else bz2.decompress
+        _write(f, path, codec, entropy=version == b"EN4D")
         (output / "words.txt").hardlink_to(words.resolve())
         path.replace(output / path.name)
     return output

@@ -15,6 +15,7 @@ MODULES = (
     "small_adapt",
     "small_context",
     "small_en",
+    "small_en_entropy",
     "small_graph",
     "small_graph_en",
     "small_graph_zh",
@@ -67,6 +68,7 @@ def build(
     mmi_zh=None,
     refine_zh=False,
     word_pairs=False,
+    english_entropy=False,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -99,7 +101,13 @@ def build(
             if lang == "zh" and refine_zh:
                 (assets / "zh_graph/refine").touch()
             if lang == "en":
-                codec.pack(root, assets / "en_lm", budget=english_bytes, coverage=True)
+                codec.pack(
+                    root,
+                    assets / "en_lm",
+                    budget=english_bytes,
+                    coverage=True,
+                    entropy=english_entropy,
+                )
                 if lexicon is not None:
                     small_lex.pack(
                         root / "data/lang_books",
@@ -128,6 +136,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
+    parser.add_argument(
+        "--english-entropy", action="store_true", help="Encode conditional word ranks and costs"
+    )
     parser.add_argument("--no-basis", action="store_true", help="Omit short-clip speaker bases")
     parser.add_argument(
         "--lexicon", type=Path, help="Extend English with OpenSLR 11 pronunciations"
@@ -150,5 +161,6 @@ if __name__ == "__main__":
         mmi_zh=args.mmi_zh,
         refine_zh=args.refine_zh,
         word_pairs=args.word_pairs,
+        english_entropy=args.english_entropy,
     )
     print(dict(sizes), sizes.total(), "bytes")
