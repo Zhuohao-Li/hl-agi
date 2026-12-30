@@ -1,4 +1,4 @@
-"""Combine English lattice posteriors before minimum-risk decoding."""
+"""Combine word or character posteriors before minimum-risk decoding."""
 
 import math
 import re
@@ -74,10 +74,13 @@ class Source:
     graph: str
     lmwt: float | None = None
     temperature: float | None = None
+    first_pass: bool = False
 
     def __post_init__(self):
         if self.graph not in _SYSTEMS:
             raise ValueError("Unknown graph")
+        if self.first_pass and self.graph != "direct":
+            raise ValueError("Only direct decoding exposes first-pass lattices")
         for value in (self.lmwt, self.temperature):
             if value is not None and not (math.isfinite(value) and value > 0):
                 raise ValueError("Expected a positive finite scale")
@@ -97,7 +100,9 @@ class _Session:
             source = Source(self.root, source)
         if (source, penalty) in self.scaled:
             return self.scaled[source, penalty]
-        root, name = key = (source.root, source.graph)
+        root, name = source.root, source.graph
+        decode = f"decode_{name}_{self.split}" + (".si" if source.first_pass else "")
+        key = root, decode
         model, symbols, lmwt, temp = _SYSTEMS[name]
         lmwt = source.lmwt or lmwt
         temp = source.temperature or temp
@@ -105,7 +110,7 @@ class _Session:
             table = _words(root / symbols)
             vocab = self.vocabulary
             codes = {i: vocab.setdefault(w, len(vocab)) for i, w in sorted(table.items())}
-            directory = root / "exp" / model / f"decode_{name}_{self.split}"
+            directory = root / "exp" / model / decode
             archive = self.work / f"source-{len(self.archives)}.txt"
             _archive(root, directory, codes, archive)
             self.archives[key] = archive

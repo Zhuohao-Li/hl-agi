@@ -197,3 +197,19 @@ def test_calibration_rejects_invalid_sources_and_posteriors(tmp_path):
         for value in (0, -1, float("nan")):
             with pytest.raises(ValueError):
                 engine.blend({source(tmp_path, "books"): value})
+
+
+def test_first_pass_kept_separate_from_adapted_lattices(recipe):
+    shutil.copytree(recipe / "data/lang_books", recipe / "exp/sat/graph_direct")
+    shutil.copytree(recipe / "exp/sat/decode_books_demo", recipe / "exp/sat/decode_direct_demo")
+    _shards(
+        recipe / "exp/sat/decode_direct_demo.si",
+        ["abcdef"],
+        {k: "0 1 2 0,0,1\n" for k in "abcdef"},
+    )
+    source = kaldi_fusion.Source
+    with pytest.raises(ValueError, match="direct"):
+        source(recipe, "full", first_pass=True)
+    with session(recipe, "demo") as engine:
+        assert engine.blend({source(recipe, "direct"): 1})["a"] == ["red"]
+        assert engine.blend({source(recipe, "direct", first_pass=True): 1})["a"] == ["blue"]
