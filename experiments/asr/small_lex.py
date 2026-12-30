@@ -43,12 +43,16 @@ def _disambiguate(lexicon, phones):
         return bytes(phones[phone + "_" + tag] for phone, tag in zip(seq, pos, strict=True))
 
     paths = [label(row.split()) for _, row in sorted(lexicon.items())]
+    return _homophones(paths, phones["#0"])
+
+
+def _homophones(paths, first):
     totals = Counter(paths)
     seen = Counter()
     for i, seq in enumerate(paths):
         if totals[seq] > 1:
             seen[seq] += 1
-            paths[i] += bytes([phones["#0"] + seen[seq]])
+            paths[i] += bytes([first + seen[seq]])
     # Reserve a final disambiguation symbol for the silence path.
     return max(seen.values(), default=0) + 1, b"\0".join(paths)
 
@@ -179,12 +183,15 @@ def _extension(source, labels):
     return words, costs, limit, data.read()
 
 
-def _binding(source, lm):
+def _binding(source, lm, *, legacy=False):
     """Bind the extra graph costs to both the word order and quantized language model."""
     with lm.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256")
-    digest.update((source / NAME).read_bytes())
-    return b"CTX1" + digest.digest()
+    lexicon = (source / NAME).read_bytes()
+    # Restoring aligned spellings can use a different liblzma version.
+    # Bind new contexts to the actual pronunciation records across hosts.
+    digest.update(lexicon if legacy else lzma.decompress(lexicon))
+    return (b"CTX1" if legacy else b"CTX2") + digest.digest()
 
 
 def pack_pairs(
@@ -246,8 +253,8 @@ def unpack(source, root, *, bin_dir=None):
     if (source / PAIRS).is_file():
         from . import small_context
 
-        binding = _binding(source, path)
         payload = (source / PAIRS).read_bytes()
+        binding = _binding(source, path, legacy=payload.startswith(b"CTX1"))
         if not payload.startswith(binding):
             raise ValueError("Wrong context vocabulary or language model")
         tmp = path.with_suffix(".expanded")

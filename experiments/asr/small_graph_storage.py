@@ -3,14 +3,14 @@
 import hashlib
 import lzma
 import struct
-from collections import Counter
 from io import BytesIO
 
 import numpy as np
 
-from . import small_graph, small_graph_en, small_lex, small_zh
+from . import small_graph, small_graph_en, small_lex, small_lex_storage, small_zh
 
 _MAGIC = b"GSH1"
+_RARE = "en_graph/rare.xz"
 _GRAPH = {"en_graph/graph.xz": "en_graph/rare.xz", "zh_graph/graph.xz": "zh_lm/suffix.kn"}
 
 
@@ -28,12 +28,7 @@ def _lexicon(words, phones, rare):
     keys = sorted((words.keys() | additions) - {"<eps>", "<s>", "</s>", "#0"})
     paths = rare[start + size :].split(b"\0")
     seqs = [p[:-1] if p[-1] >= first else p for w, p in zip(keys, paths, strict=True) if w in words]
-    totals, seen = Counter(seqs), Counter()
-    for i, seq in enumerate(seqs):
-        if totals[seq] > 1:
-            seen[seq] += 1
-            seqs[i] = seq + bytes([first + seen[seq]])
-    return small_lex._lexicon(b"\0".join(seqs), words, phones)
+    return small_lex._lexicon(small_lex._homophones(seqs, first)[1], words, phones)
 
 
 def _trigrams(words, lm, data, inverse):
@@ -104,8 +99,41 @@ def _convert(raw, side, inverse):
     return out.getvalue()
 
 
+def _pronunciations(data, assets, inverse):
+    # The first two records are identical in ordinary and shared HLG1 seeds.
+    # Only read their prefix. L_disambig itself needs the restored dictionary.
+    graph = assets / "en_graph/graph.xz"
+    if not inverse and (not graph.is_file() or graph.is_symlink()):
+        return data
+    with graph.open("rb") as f:
+        if f.read(4) != _MAGIC:
+            f.seek(0)
+        with lzma.open(f) as stream:
+            if stream.read(38)[:6] != b"HLG1EN":
+                raise ValueError("Missing English word IDs")
+            labels, phones = (
+                stream.read(int.from_bytes(stream.read(4), "little")) for _ in range(2)
+            )
+    magic = small_lex_storage.MAGIC
+    raw = lzma.decompress(data[len(magic) :] if inverse else data)
+    if not inverse and not raw.startswith(b"LEX1"):
+        return data
+    body = small_lex_storage.transform(raw, labels, _labels(phones)["#0"], inverse)
+    packed = lzma.compress(body)
+    if inverse:
+        return packed
+    result = magic + packed
+    if len(result) < len(data) and _pronunciations(result, assets, True) == data:
+        return result
+    return data
+
+
 def store(name, data, assets):
-    if name not in _GRAPH or not data.startswith(b"\xfd7zXZ\0"):
+    if not data.startswith(b"\xfd7zXZ\0"):
+        return data
+    if name == _RARE:
+        return _pronunciations(data, assets, False)
+    if name not in _GRAPH:
         return data
     side = assets / _GRAPH[name]
     if not side.is_file() or side.is_symlink():
@@ -121,6 +149,8 @@ def store(name, data, assets):
 
 
 def restore(name, data, assets):
+    if name == _RARE and data.startswith(small_lex_storage.MAGIC):
+        return _pronunciations(data, assets, True)
     if name not in _GRAPH or not data.startswith(_MAGIC):
         return data
     shared = lzma.decompress(data[len(_MAGIC) :])
@@ -130,7 +160,7 @@ def restore(name, data, assets):
 
 def restore_graphs(assets):
     """Read shared records only after the language tables have been extracted."""
-    for name in _GRAPH:
+    for name in (_RARE, *_GRAPH):
         path = assets / name
         if path.is_file():
             data = path.read_bytes()

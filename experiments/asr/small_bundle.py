@@ -25,6 +25,7 @@ MODULES = (
     "small_graph_storage",
     "small_graph_zh",
     "small_lex",
+    "small_lex_storage",
     "small_run",
     "small_sat_storage",
     "small_storage",
