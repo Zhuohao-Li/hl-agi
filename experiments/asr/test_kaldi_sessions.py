@@ -71,3 +71,42 @@ def test_reject_short_speaker_after_exclusion_even_if_total_is_sufficient():
     ids = {f"{s}-{i}": f"{s}-1-{i:04d}" for s, n in ((1, 30), (2, 24)) for i in range(n)}
     with pytest.raises(ValueError):
         select("en", ids, {"2-1-0007"})
+
+
+@pytest.mark.parametrize("problem", [None, "first", "missing"])
+def test_replay_holds_references_until_both_passes_finish(tmp_path, monkeypatch, problem):
+    from experiments.asr import kaldi_sessions as sessions
+
+    ids = {f"u{i}": f"9-1-{i:04d}" for i in range(24)}
+    monkeypatch.setitem(sessions.SYSTEMS, "en", ("deep", 1))
+    monkeypatch.setattr(sessions.kaldi_breakdown, "verify_export", lambda *a, **k: ids)
+    monkeypatch.setattr(sessions.kaldi_official, "records", lambda lang: [])
+    monkeypatch.setattr(
+        sessions.kaldi_breakdown, "partitions", lambda *a: {f"old{i}" for i in range(390)}
+    )
+    calls = []
+
+    def decode(root, feats, groups, *, lang, fourgram):
+        assert lang == "en" and fourgram
+        assert feats == tmp_path / "en/data/official/feats.scp"
+        calls.append(len(groups))
+        hyp = {u: ["hello"] if i == 0 else ["hi"] for g in groups for i, u in enumerate(g)}
+        if len(calls) == 2:
+            if problem == "first":
+                hyp["u0"] = []
+            if problem == "missing":
+                del hyp["u1"]
+        return hyp
+
+    def references(path):
+        assert calls == [3, 1] * 8
+        return {u: ["HELLO"] for u in ids}
+
+    monkeypatch.setattr(sessions.kaldi_causal, "decode", decode)
+    monkeypatch.setattr(sessions.kaldi_score, "_keyed", references)
+    if problem:
+        with pytest.raises(ValueError, match="first|Incomplete"):
+            list(sessions.replay(tmp_path, "en", 1))
+    else:
+        rows = list(sessions.replay(tmp_path, "en", 1))
+        assert [row[2:] for row in rows] == [(1, 1, 0, 0), (2, 1, 0, 1), (3, 1, 0, 1)] * 8

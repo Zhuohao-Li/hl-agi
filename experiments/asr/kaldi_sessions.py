@@ -51,19 +51,23 @@ def replay(base, lang, nj):
         raise ValueError("Unexpected group coverage or parallelism")
     root = kaldi_causal.acoustic_root(base, lang, system, fourgram=True)
 
-    def shard(batch):
+    def session(group):
         def decode(sessions):
             return kaldi_causal.decode(root, data / "feats.scp", sessions, lang=lang, fourgram=True)
 
-        plain = decode([[u] for group in batch for u in group])
-        history = decode(batch)
-        if any(plain[u] != history[u] for u, _, _ in batch):
+        # Kaldi reuses decoder state (including its token hash capacity) across
+        # utterances in one process. Give every triple its own pair of processes.
+        plain = decode([[u] for u in group])
+        history = decode([group])
+        if set(plain) != set(group) or plain.keys() != history.keys():
+            raise ValueError("Incomplete session replay")
+        if plain[group[0]] != history[group[0]]:
             raise ValueError("History changed a first utterance")
         return plain, history
 
     plain, history = {}, {}
     with ThreadPoolExecutor(nj) as pool:
-        for isolated, adapted in pool.map(shard, [groups[i::nj] for i in range(nj)]):
+        for isolated, adapted in pool.map(session, groups):
             plain.update(isolated)
             history.update(adapted)
 
