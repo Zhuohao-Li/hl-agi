@@ -195,3 +195,14 @@ def test_build_class_fallback_without_shipping_original_syntax(tmp_path, monkeyp
             english_syntax=True,
             calibration="single",
         )
+
+
+def test_neighbor_table_is_bound_to_the_exact_class_grammar(payloads):
+    grammar, neighbors, words = payloads
+    current = b"TC02" + grammar[4:]
+    bound = hashlib.sha256(current).digest() + neighbors
+    kaldi_tiny.Tiny(current, bound, words)
+    for wrong in (neighbors, hashlib.sha256(grammar).digest() + neighbors):
+        with pytest.raises(ValueError, match="Mismatched"):
+            kaldi_tiny.Tiny(current, wrong, words)
+    assert np.array_equal(kaldi_tiny_fit._top(np.array([2, 4, 2, 2, 3]), 3), [1, 4, 0])

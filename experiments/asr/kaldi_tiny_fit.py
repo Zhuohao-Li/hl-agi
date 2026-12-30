@@ -59,6 +59,15 @@ def _counts(tokens, rank, group, block=1 << 22):
     return two.reshape(K, K), three.reshape(K, K, K), left.reshape(TOP, K), right.reshape(TOP, K)
 
 
+def _top(values, count):
+    """Resolve ties at the sparse table boundary in class ID order."""
+    flat = values.ravel()
+    threshold = np.partition(flat, -count)[-count]
+    stronger = np.flatnonzero(flat > threshold)
+    tied = np.flatnonzero(flat == threshold)[: count - len(stronger)]
+    return np.r_[stronger, tied]
+
+
 def from_counts(source, rank, counts):
     digest, group, un, bi, tri = source
     two, three, left, right = counts
@@ -68,14 +77,14 @@ def from_counts(source, rank, counts):
     pair = (two + 0.1) / (two.sum(axis=1, keepdims=True) + K * 0.1)
     expected = three.sum(axis=-1, keepdims=True) * pair
     gain = (tri**2).astype("f8") * (expected + three)
-    kept = np.argpartition(gain.ravel(), -120000)[-120000:]
+    kept = _top(gain, 120_000)
     sparse = np.zeros_like(tri)
     sparse.ravel()[kept] = tri.ravel()[kept]
 
     def code(x, scale):
         return np.rint(x * scale).clip(-127, 127).astype("i1").tobytes()
 
-    header = struct.pack("<4s32sIBBBB", b"TC01", digest, len(group), K, 2, 4, 3)
+    header = struct.pack("<4s32sIBBBB", b"TC02", digest, len(group), K, 2, 4, 3)
     raw = group.tobytes() + code(un, 4) + code(bi, 4) + code(sparse, 2)
     grammar = header + lzma.compress(raw, preset=3)
     ids = np.argsort(rank)[:TOP]
@@ -86,7 +95,7 @@ def from_counts(source, rank, counts):
         score = np.log((table + 2000 * prior) / (table.sum(axis=1, keepdims=True) + 2000) / prior)
         score[:, :2] = 0
         raw += code(score, 2)
-    return grammar, lzma.compress(raw, preset=3)
+    return grammar, hashlib.sha256(grammar).digest() + lzma.compress(raw, preset=3)
 
 
 def from_tokens(tokens, rank, syntax, words):

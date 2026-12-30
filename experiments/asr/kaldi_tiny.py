@@ -17,7 +17,7 @@ class Tiny:
         magic, digest, n, k, q, bw, flag = fmt.unpack_from(grammar)
         labels = Path(words).read_bytes()
         if (
-            magic != b"TC01"
+            magic not in (b"TC01", b"TC02")
             or hashlib.sha256(labels).digest() != digest
             or n != len(labels.splitlines())
             or k != 160
@@ -34,6 +34,10 @@ class Tiny:
         self.unigram = raw[:n] / 4
         self.pair = raw[n : n + k * k].reshape(k, k) / bw
         self.triple = raw[n + k * k :].reshape(k, k, k) / q
+        if magic == b"TC02":
+            if neighbors[:32] != hashlib.sha256(grammar).digest():
+                raise ValueError("Mismatched English class and neighbor tables")
+            neighbors = neighbors[32:]
         raw = lzma.decompress(neighbors)
         m = len(raw) // (4 + 2 * k)
         ids = np.frombuffer(raw, "<u4", m)
