@@ -19,6 +19,7 @@ from . import kaldi_charlm as lm
 from . import kaldi_news
 
 NAME = "suffix.kn"
+STRIDE = "news.stride"
 MAGIC = b"KN4\x01"
 
 
@@ -104,10 +105,18 @@ def pack(root, output, budget=15_000_000, *, news_stride=1):
     tables = lm._counts(kaldi_news._corpus(kaldi_news.DIRECTORY, news_stride=news_stride), vocab)
     header = MAGIC + bytes.fromhex(lm._digest(root / lm.WORDS))
     data = header + _encode(tables, vocab)
-    if len(data) > budget:
-        raise ValueError(f"Mandarin language model needs {len(data)} bytes")
+    # Absence denotes the original full news setting in existing packages.
+    marker = f"{news_stride}\n".encode() if news_stride != 1 else b""
+    size = len(data) + len(marker)
+    if size > budget:
+        raise ValueError(f"Mandarin language model needs {size} bytes")
     output.mkdir(parents=True, exist_ok=True)
-    return (output / NAME).write_bytes(data)
+    if (output / STRIDE).exists():
+        raise FileExistsError(output / STRIDE)
+    if marker:
+        (output / STRIDE).write_bytes(marker)
+    (output / NAME).write_bytes(data)
+    return size
 
 
 def unpack(source, root, bin_dir):
@@ -122,7 +131,12 @@ def unpack(source, root, bin_dir):
     if cache.exists():
         raise FileExistsError(cache)
     tables = _decode(data[len(header) :], vocab)
-    meta = {"config": lm._config(root), "ngrams": [len(keys) for keys, _ in tables]}
+    marker = Path(source) / STRIDE
+    stride = int(marker.read_text()) if marker.exists() else 1
+    meta = {
+        "config": lm._config(root, news_stride=stride),
+        "ngrams": [len(keys) for keys, _ in tables],
+    }
     cache.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=cache.parent) as tmp:
         path = Path(tmp)

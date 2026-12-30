@@ -1,6 +1,7 @@
 """Tiny suffix-inheritance tests, independent of the local news or Kaldi install."""
 
 import io
+import json
 import zlib
 from pathlib import Path
 
@@ -41,7 +42,8 @@ def test_rank_gaps_above_one_byte():
         np.testing.assert_array_equal(a, b)
 
 
-def test_pack_budget_vocabulary_and_standalone_restore(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stride", [0, 1, 48])
+def test_pack_budget_vocabulary_and_standalone_restore(tmp_path, monkeypatch, stride):
     root = tmp_path / "kaldi/context/zh"
     for name in (small.lm.WORDS, small.lm.OLD + "/words.txt"):
         path = root / name
@@ -54,8 +56,9 @@ def test_pack_budget_vocabulary_and_standalone_restore(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="needs"):
         small.pack(root, out, budget=1)
     assert not out.exists()
-    size = small.pack(root, out)
-    assert size == (out / small.NAME).stat().st_size
+    size = small.pack(root, out, news_stride=stride)
+    assert size == sum(p.stat().st_size for p in out.iterdir())
+    assert (out / small.STRIDE).exists() == (stride != 1)
     monkeypatch.setattr(small.kaldi_news, "_corpus", lambda _: pytest.fail("read training corpus"))
 
     def run(args, check):
@@ -71,6 +74,13 @@ def test_pack_budget_vocabulary_and_standalone_restore(tmp_path, monkeypatch):
     cache = small.unpack(out, root, Path("bin"))
     assert cache == tmp_path / "asr/kaldi_charlm"
     assert small.lm._checked(root, cache).read_bytes() == b"model"
+    meta = json.loads((cache / "manifest.json").read_bytes())
+    assert meta["config"].get("news_stride", 1) == stride
+    if stride == 1:
+        assert small.lm.build(root, cache).read_bytes() == b"model"
+    else:
+        with pytest.raises(ValueError, match="Mismatched"):
+            small.lm.build(root, cache)
     assert {p.name for p in cache.iterdir()} == {"G.carpa", "old.fst", "manifest.json"}
     with pytest.raises(FileExistsError):
         small.unpack(out, root, Path("bin"))

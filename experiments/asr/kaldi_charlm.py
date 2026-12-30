@@ -144,22 +144,28 @@ def _digest(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def _config(root):
-    return {
+def _config(root, *, news_stride=1):
+    if type(news_stride) is not int or news_stride < 0:
+        raise ValueError("Invalid Mandarin news stride")
+    config = {
         "order": ORDER,
         "words": _digest(root / WORDS),
         "old_lm": _digest(root / OLD / "G.fst"),
         "aishell": mandarin_text.SHA256,
-        "news": {str(y): digest for y, digest in kaldi_news.SOURCES.items()},
+        "news": {str(y): digest for y, digest in kaldi_news.SOURCES.items()} if news_stride else {},
     }
+    if news_stride != 1:
+        config["news_stride"] = news_stride
+    return config
 
 
-def _checked(root, cache):
+def _checked(root, cache, *, require_full=False):
     _vocabulary(root)
     model = Path(cache).resolve() / "G.carpa"
     meta = json.loads(model.with_name("manifest.json").read_text())
+    stride = 1 if require_full else meta["config"].get("news_stride", 1)
     if (
-        meta["config"] != _config(root)
+        meta["config"] != _config(root, news_stride=stride)
         or len(meta["ngrams"]) != ORDER
         or meta["sha256"] != _digest(model)
         or meta["projection"] != _digest(model.with_name("old.fst"))
@@ -172,7 +178,7 @@ def build(root, cache=DIRECTORY):
     """Compile from the local, hash-checked transcripts and News Crawl archives once."""
     root, cache = Path(root).resolve(), Path(cache).resolve()
     if (cache / "manifest.json").exists():
-        return _checked(root, cache)
+        return _checked(root, cache, require_full=True)
     vocab = _vocabulary(root)
     for year in kaldi_news.SOURCES:
         path = kaldi_news.DIRECTORY / f"news.{year}.zh.shuffled.deduped.gz"
