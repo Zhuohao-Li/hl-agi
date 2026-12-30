@@ -297,7 +297,7 @@ def _fast(tokens, frames):
     return frames > 0 and clusters * 25 >= frames
 
 
-def rerank(root, split, baseline, *, fast=True):
+def rerank(root, split, baseline, *, fast=True, capture=None):
     """Reweight the adapted paths returned by kaldi_full.gated, one sentence at a time."""
     root = Path(root).resolve()
     active = kaldi_gate.by_utterance(root, split)
@@ -325,7 +325,7 @@ def rerank(root, split, baseline, *, fast=True):
             return result, result
         stats = work / "posteriors"
         plain = kaldi_fusion._decode_scaled(root, work, inputs, weights, words, posteriors=stats)
-        return plain, grammar.rerank(stats, words, plain)
+        return plain, grammar.rerank(stats, words, plain, capture=capture)
 
     with TemporaryDirectory() as tmp:
         work = Path(tmp)

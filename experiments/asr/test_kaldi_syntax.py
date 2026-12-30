@@ -83,6 +83,9 @@ def test_match_only_complete_posterior_records(tmp_path, toy):
     line = "a [ 2 .55 3 .45 ]\n"
     path.write_text(line)
     assert policy.rerank(path, words, labels) == {"a": ["dog"]}
+    capture = {"a": [[(2, 1.0)]]}
+    assert policy.rerank(path, words, labels, capture=capture) == {"a": ["dog"]}
+    assert capture == {"a": [[(2, 0.55), (3, 0.45)]]}
     for text in ("", line * 2, "b [ 2 .9 ]", "a [ 3 1 ]", "a [ 2 nan ]", "a []"):
         path.write_text(text)
         with pytest.raises(ValueError):

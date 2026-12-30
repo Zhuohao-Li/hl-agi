@@ -98,6 +98,19 @@ curl -fL --retry 5 -C - https://www.openslr.org/resources/11/librispeech-lm-norm
   --run v5 "$D/base.csv" --run extended "$D/extended.csv"
 ```
 
+### 有多少词还能靠重排救回来
+
+只在开发阶段检查。先从封存的搜索结果复跑识别，保存每个位置的候选和后验概率。快读时用混合后的后验替换原先那份。离开解码工作区后才读参考文字，允许对每个位置单独选词。空选项表示不输出词。动态规划在所有允许的组合里找最小编辑距离。
+
+```sh
+.venv/bin/python -m experiments.asr.kaldi_clean_coverage \
+  "$D/cache/kaldi" "$D" probe "$D/smbr-search"
+```
+
+extended 的 413 句有 247 句触发快读合并，42 个参考词次在词表之外。直接选择每个位置概率最高的词会错 675 词，实际语法与共现规则把它降到 654 词。如果事后用答案在每个位置的前 2、3、5 个候选中选择，至少还会错 337、248、195 词。允许所有正概率候选时还会错 162 词。限定只能替换已有词、保持空位不变时还会错 275 词。这些组合可以跨越原词格的不同路径，仅用于估计重排空间，不能作识别成绩。
+
+### 重估弧校准系数
+
 要从原始开发集重估 17 个系数，将上文准备数据和搜索两条命令中的 `probe` 改成 `practice`，以 v5 的缓存执行 `--stage decode`，将工作目录换为 `"$D/old-practice"`。再运行下列命令。
 
 ```sh

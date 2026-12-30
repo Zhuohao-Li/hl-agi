@@ -19,7 +19,8 @@ def check_speakers(data, count):
         raise ValueError("Expected a unique speaker per development recording")
 
 
-def score(data, split, predictions):
+def references(data, split, predictions):
+    """Read one verified snapshot after the recognition pass has finished."""
     refs = kaldi_score._keyed(data / "text")
     ids = kaldi_score._keyed(data / "id_map.tsv")
     if (
@@ -33,9 +34,14 @@ def score(data, split, predictions):
     if sum(map(len, refs.values())) != kaldi_clean_dev.SPLITS[split][1]:
         raise ValueError("Changed development word count")
     kaldi_clean_dev.check_labels(split, {ids[k][0]: refs[k] for k in keys})
+    return refs, ids
+
+
+def score(data, split, predictions):
+    refs, ids = references(data, split, predictions)
     return [
         (split, ids[k][0], len(refs[k]), len(predictions[k]), edits(refs[k], predictions[k]))
-        for k in keys
+        for k in sorted(refs)
     ]
 
 

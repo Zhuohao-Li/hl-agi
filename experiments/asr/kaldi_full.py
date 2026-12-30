@@ -37,7 +37,7 @@ def single(root, split):
         return engine.blend({kaldi_fusion.Source(root, "fourgram", 15): 1})
 
 
-def gated(root, split):
+def gated(root, split, *, capture=None):
     """Use the first-pass lattice if the speaker transform stayed at identity."""
     root = Path(root).resolve()
     # The small speaker-adapted model benefits from a less peaked posterior.
@@ -67,7 +67,8 @@ def gated(root, split):
     if mode:
         from . import kaldi_calibration
 
-        return kaldi_calibration.rerank(root, split, result, fast=mode == "fast")
+        options = {"capture": capture} if capture is not None else {}
+        return kaldi_calibration.rerank(root, split, result, fast=mode == "fast", **options)
     return result
 
 

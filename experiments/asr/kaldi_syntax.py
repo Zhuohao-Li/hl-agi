@@ -116,7 +116,7 @@ class Syntax:
             upper += float(self.residual[self.group[seq[-3]], a, b])
         return math.log1p(math.exp(upper - score))
 
-    def rerank(self, path, words, labels):
+    def rerank(self, path, words, labels, *, capture=None):
         """Check that each posterior record belongs to this exact decoding pass."""
         result = {}
         with path.open() as f:
@@ -127,6 +127,9 @@ class Syntax:
                 if [words[row[0][0]] for row in bins if row[0][0]] != labels[key]:
                     raise ValueError("Posterior leaders disagree with decoded words")
                 result[key] = [words[w] for w in self.apply(bins)]
+                if capture is not None:
+                    # A rapid utterance gets a second decision, superseding its SAT-only bins.
+                    capture[key] = bins
         if result.keys() != labels.keys():
             raise ValueError("Incomplete posterior records")
         return result
