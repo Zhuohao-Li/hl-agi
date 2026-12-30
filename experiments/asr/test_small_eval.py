@@ -131,3 +131,50 @@ def test_official_group_counts_and_duplicate_keys_must_match():
         pair([row], [row, row])
     with pytest.raises(ValueError, match="Incomplete"):
         pair([], [row])
+
+
+@pytest.mark.parametrize(
+    ("lang", "first", "second", "third"),
+    [
+        ("en", "42-7-1", "42-8-2", "421-8-1"),
+        ("zh", "BAC009S0165W0001", "BAC009S0165W0002", "BAC009S0166W0001"),
+    ],
+)
+def test_speaker_groups_are_anonymous_and_reference_free(tmp_path, lang, first, second, third):
+    (tmp_path / "feats.scp").write_text("a x\nb y\nc z\n")
+    ids = tmp_path / "id_map.tsv"
+    ids.write_text(f"c {third}\nb {second}\na {first}\n")
+    assert bench._groups(tmp_path, lang) == {
+        "utt2spk": "a session-0000\nb session-0000\nc session-0001\n",
+        "spk2utt": "session-0000 a b\nsession-0001 c\n",
+    }
+    ids.write_text(f"a {first}\nb {second}\nc {first}\n")
+    with pytest.raises(ValueError, match="Repeated source"):
+        bench._groups(tmp_path, lang)
+    ids.write_text(f"a {first}\nb {second}\n")
+    with pytest.raises(ValueError, match="Missing speaker"):
+        bench._groups(tmp_path, lang)
+
+
+def test_offline_session_has_own_statistics_and_cannot_replay_as_isolated(tmp_path, monkeypatch):
+    base, lang, split, work = setup(tmp_path, "en", monkeypatch)
+    source = bench.BASE / lang / "data" / split
+    (source / "id_map.tsv").write_text("a 24-3-1\n")
+
+    def cmvn(model, command, target):
+        assert "compute-cmvn-stats" in command
+        assert not (target / "text").exists()
+        assert (target / "spk2utt").read_text() == "session-0000 a\n"
+        (target / "cmvn.ark").write_bytes(b"session CMVN")
+        (target / "cmvn.scp").write_text(f"session-0000 {target}/cmvn.ark:0\n")
+
+    monkeypatch.setattr(bench.kaldi_fusion, "_run", cmvn)
+    bench.recognize(base, lang, split, work, nj=1, sessions=True, stage="decode")
+    assert (source / "utt2spk").read_text() == "a a\n"
+    with pytest.raises(ValueError, match="Changed models"):
+        bench.recognize(base, lang, split, work, nj=1, stage="score")
+    monkeypatch.setattr(bench, "_predict", lambda *args: {"a": []})
+    assert bench.recognize(base, lang, split, work, nj=1, sessions=True, stage="score") == {"a": []}
+    (work / "session/spk2utt").write_text("session-0001 a\n")
+    with pytest.raises(ValueError, match="Changed session"):
+        bench.recognize(base, lang, split, work, nj=1, sessions=True, stage="score")

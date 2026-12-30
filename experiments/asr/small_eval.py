@@ -15,11 +15,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import (
+    kaldi_audit,
     kaldi_breakdown,
     kaldi_charlm,
     kaldi_confirm,
     kaldi_decode,
     kaldi_full,
+    kaldi_fusion,
     kaldi_refresh,
     kaldi_scale_decode,
     kaldi_score,
@@ -101,7 +103,51 @@ def _predict(base, models, data, lang, split, work):
         return kaldi_charlm.predict(primary, split, cache)
 
 
-def recognize(base, lang, split, work, *, blend=False, nj=8, stage="both"):
+def _groups(data, lang):
+    """Replace the source IDs by anonymous speaker keys, with no transcript access."""
+    ids = kaldi_audit._table(data / "id_map.tsv")
+    if ids.keys() != kaldi_scale_decode.keys(data / "feats.scp"):
+        raise ValueError("Missing speaker associations")
+    keys, groups, seen = {}, {}, set()
+    forward = []
+    for utt, source in sorted(ids.items()):
+        recording, natural = kaldi_audit.identify(lang, source)
+        if recording in seen:
+            raise ValueError("Repeated source recording")
+        seen.add(recording)
+        speaker = keys.setdefault(natural, f"session-{len(keys):04d}")
+        groups.setdefault(speaker, []).append(utt)
+        forward.append(f"{utt} {speaker}\n")
+    return {
+        "utt2spk": "".join(forward),
+        "spk2utt": "".join(f"{s} {' '.join(v)}\n" for s, v in groups.items()),
+    }
+
+
+def _session_data(model, source, lang, work, *, reuse):
+    """Batch CMVN and both fMLLR estimates may use all audio from the same speaker."""
+    target = work / "session"
+    groups = _groups(source, lang)
+    if not reuse:
+        target.mkdir(parents=True)
+        for name in ("wav.scp", "feats.scp"):
+            kaldi_refresh.link(source / name, target / name)
+        for name, text in groups.items():
+            (target / name).write_text(text)
+        kaldi_fusion._run(
+            model,
+            'compute-cmvn-stats --spk2utt="ark:$1/spk2utt" "scp:$1/feats.scp" '
+            '"ark,scp:$1/cmvn.ark,$1/cmvn.scp"',
+            target.resolve(),
+        )
+    if any((target / k).read_text() != v for k, v in groups.items()) or any(
+        not (target / k).samefile(source / k) for k in ("wav.scp", "feats.scp")
+    ):
+        raise ValueError("Changed session grouping or features")
+    return target
+
+
+def recognize(base, lang, split, work, *, blend=False, nj=8, stage="both", sessions=False):
     if lang not in PRIMARY or split not in ("confirm", "official") or nj < 1:
         raise ValueError("Expected a language, evaluation split and positive job count")
     if (blend and lang != "zh") or (split == "official" and nj != 8):
@@ -114,7 +160,11 @@ def recognize(base, lang, split, work, *, blend=False, nj=8, stage="both"):
     if blend:
         models["secondary"] = base / "tree/zh"
     stamp = work / "decode.json"
+    if sessions:
+        data = _session_data(models["primary"], data, lang, work, reuse=stage == "score")
     record = {"lang": lang, "split": split, **_inputs(models, data, nj)}
+    if sessions:
+        record["protocol"] = "offline-speaker"
     if stage != "score":
         for role, model in models.items():
             root = work / role
@@ -176,6 +226,7 @@ def main():
     p.add_argument("--base", type=Path, required=True, help="Restored kaldi directory")
     p.add_argument("--split", choices=("confirm", "official"), default="confirm")
     p.add_argument("--blend", action="store_true", help="Use both Mandarin acoustic models")
+    p.add_argument("--sessions", action="store_true", help="Offline batch adaptation per speaker")
     p.add_argument("--nj", type=int, default=8)
     p.add_argument("--work", type=Path, help="Keep the new decoder workspace for inspection")
     p.add_argument("--stage", choices=("decode", "score", "both"), default="both")
@@ -190,12 +241,22 @@ def main():
     with TemporaryDirectory(dir=args.output.parent if args.output else None) as tmp:
         work = (args.work or Path(tmp)).resolve()
         hyps = recognize(
-            args.base, args.lang, args.split, work, blend=args.blend, nj=args.nj, stage=args.stage
+            args.base,
+            args.lang,
+            args.split,
+            work,
+            blend=args.blend,
+            nj=args.nj,
+            stage=args.stage,
+            sessions=args.sessions,
         )
         if hyps is None:
             print(f"Recorded {args.lang} {args.split} decode in {work}")
             return
         rows = score(args.lang, args.split, hyps)
+        if args.sessions:
+            for row in rows:
+                row["protocol"] = "offline-speaker"
         csvfile = Path(tmp) / "rows.csv"
         with csvfile.open("w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
