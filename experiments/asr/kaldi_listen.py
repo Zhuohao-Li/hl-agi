@@ -32,7 +32,7 @@ from .kaldi_setup import BASE
 
 _UTT = "speaker-000001"
 _MODES = {
-    "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled", "expanded"),
+    "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled", "expanded", "fourgram"),
     "zh": (
         "lm3",
         "words",
@@ -105,18 +105,25 @@ def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None):
             (work / part).symlink_to((source / part).resolve(strict=True))
         kaldi_decode.decode(work, "sat", "words", "listen", sat=True)
         return kaldi_news.predict(work, "listen")
-    scaled = mode in ("scaled", "expanded")
+    scaled = mode in ("scaled", "expanded", "fourgram")
     if scaled and lang == "zh":
         return kaldi_scaled.predict(work, "listen", lang)
     if lang == "en":
-        for part in ("data/lang_books", "data/lang_full" if scaled else "data/lang_large"):
+        target = "fourgram" if mode == "fourgram" else "full" if scaled else "large"
+        for part in ("data/lang_books", f"data/lang_{target}"):
             (work / part).symlink_to((source / part).resolve(strict=True))
-        (kaldi_full if scaled else kaldi_large).rescore(work, "listen")
+        if mode == "fourgram":
+            kaldi_full.rescore(work, "listen", fourgram=True)
+        else:
+            (kaldi_full if scaled else kaldi_large).rescore(work, "listen")
         voxforge = voxforge or source.parent / "voxforge"
         (work.parent / "voxforge").symlink_to(voxforge.resolve(strict=True))
         kaldi_vox.decode(work, "listen")
         if scaled:
             kaldi_vox_adapt.decode(work, "listen")
+            if mode == "fourgram":
+                with kaldi_fusion.session(work, "listen") as engine:
+                    return engine.blend(kaldi_fusion.fourgram_sources(work))
             return kaldi_scaled.predict(work, "listen", lang)
         return kaldi_fusion.predict(work, "listen", large=True)
 
@@ -156,7 +163,11 @@ def transcribe(
     """Decode WAV without creating a transcript or a decode directory in the trained recipe."""
     if lm not in _MODES.get(lang, ()):
         raise ValueError(f"Unsupported language and recognizer combination {lang!r}, {lm!r}")
-    selectable = {"charlm": kaldi_mandarin.SYSTEMS, "expanded": ("scale", "wide", "deep")}
+    selectable = {
+        "charlm": kaldi_mandarin.SYSTEMS,
+        "expanded": ("scale", "wide", "deep"),
+        "fourgram": ("tree", "scale", "wide", "deep"),
+    }
     if system is not None and system not in selectable.get(lm, ()):
         raise ValueError("Unsupported acoustic model for this recognizer")
     if not all(map(math.isfinite, (lmwt, wip, temperature))) or lmwt <= 0 or temperature <= 0:
@@ -171,9 +182,11 @@ def transcribe(
     _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
-        if lm == "expanded":
+        if lm in ("expanded", "fourgram"):
             variant = system if system and system != "scale" else ""
             source = Path(base) / "variants/en" / variant / "expand"
+            if system == "tree":
+                source = Path(base) / "tree/en"
             rows = _ensemble(work, source, lang, wav, mode=lm, voxforge=Path(base) / "voxforge")
         elif lm in ("scaled", "gated", "news", "charlm"):
             source = Path(base) / (system or kaldi_scaled.SYSTEM[lang]) / lang
@@ -206,7 +219,7 @@ def main():
     parser.add_argument("lang", choices=("zh", "en"))
     parser.add_argument("wav", type=Path)
     parser.add_argument("--base", type=Path, default=BASE)
-    parser.add_argument("--system", help="Acoustic fit for charlm or expanded (default scale)")
+    parser.add_argument("--system", help="Acoustic fit for charlm, expanded or fourgram")
     parser.add_argument(
         "--lm",
         choices=sorted(set().union(*_MODES.values())),

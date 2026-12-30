@@ -241,13 +241,7 @@ def paired(base, root, label, split, *, fourgram=False):
     with kaldi_fusion.session(root, split) as engine:
         single = engine.blend({main: 1})
         if fourgram:
-            fused = engine.blend(
-                {
-                    main: 2,
-                    kaldi_fusion.Source(root, "vox"): 1,
-                    kaldi_fusion.Source(root, "adapt"): 1,
-                }
-            )
+            fused = engine.blend(kaldi_fusion.fourgram_sources(root))
         else:
             fused = kaldi_scaled.predict(root, split, "en")
     data = base / "en/data" / split

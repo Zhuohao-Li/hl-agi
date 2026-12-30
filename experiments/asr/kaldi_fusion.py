@@ -86,6 +86,11 @@ class Source:
                 raise ValueError("Expected a positive finite scale")
 
 
+def fourgram_sources(root):
+    """Calibrated English book lattice plus both independent VoxForge passes."""
+    return {Source(root, "fourgram", 18): 2, Source(root, "vox"): 1, Source(root, "adapt"): 1}
+
+
 class _Session:
     def __init__(self, root, split, work):
         self.root = root

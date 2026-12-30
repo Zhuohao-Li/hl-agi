@@ -289,3 +289,33 @@ def test_mandarin_fourgram_uses_local_lower_threshold(tmp_path, monkeypatch):
     for lm, system in [("charlm", "deep"), ("gated", "wide"), ("charlm", "../foo")]:
         with pytest.raises(ValueError, match="acoustic model"):
             demo.transcribe("zh", wav, base=tmp_path, lm=lm, system=system)
+
+
+@pytest.mark.parametrize(
+    "system,folder", [("deep", "variants/en/deep/expand"), ("tree", "tree/en")]
+)
+def test_english_fourgram_stages_the_right_vocabulary(tmp_path, monkeypatch, system, folder):
+    source = tmp_path / folder
+    _recipe(source, "direct")
+    (source / "data/lang_fourgram").mkdir()
+    (tmp_path / "voxforge").mkdir()
+    calls = []
+    monkeypatch.setattr(demo.kaldi_recipe, "features", lambda *a: None)
+    monkeypatch.setattr(demo.kaldi_decode, "decode", lambda *a, **kw: None)
+    monkeypatch.setattr(demo.kaldi_vox, "decode", lambda *args: None)
+    monkeypatch.setattr(demo.kaldi_vox_adapt, "decode", lambda *args: None)
+
+    def rescore(root, split, *, fourgram):
+        assert (root / "data/lang_fourgram").resolve() == source / "data/lang_fourgram"
+        assert (root / "data/lang_books").resolve() == source / "data/lang_books"
+        calls.append((split, fourgram))
+
+    def blend(self, sources):
+        assert {s.graph: w for s, w in sources.items()} == {"fourgram": 2, "vox": 1, "adapt": 1}
+        return {demo._UTT: ["test"]}
+
+    monkeypatch.setattr(demo.kaldi_full, "rescore", rescore)
+    monkeypatch.setattr(demo.kaldi_fusion._Session, "blend", blend)
+    wav = _wav(tmp_path / "english.wav")
+    assert demo.transcribe("en", wav, base=tmp_path, lm="fourgram", system=system) == "test"
+    assert calls == [("listen", True)]
