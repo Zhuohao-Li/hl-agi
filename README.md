@@ -6,18 +6,18 @@
 
 ## 普通话与英语 · 离线语音识别
 
-使用传统 Kaldi GMM-HMM 和手写规则，按开发集错误迭代发音、声学建模和候选重排。用标注数据估计统计参数，全程不用神经网络。完整测试逐句独立适配，错误率越低越好。
+[98.66 MB 中英文离线包](experiments/asr/ADAPTED.md)使用传统 Kaldi GMM-HMM、有限状态图和手写重排规则，参数从训练集估计，全程不用神经网络。下面是两份完整朗读测试集的错误率，越低越好。
 
-| 语料 | 录音 | 全集结果 | 预留 80 句 · 原组合 → 最终方案 |
-| --- | ---: | ---: | ---: |
-| [LibriSpeech test-clean](experiments/asr/kaldi-official-en.csv) | 2,620 | **11.90% WER** | 21.12% → 10.51% |
-| [AISHELL-1 test](experiments/asr/kaldi-official-zh.csv) | 7,176 | **16.31% CER** | 27.54% → 15.33% |
+| 语料 | 录音 | 上代逐句 | 新版逐句 | 同人离线批量 |
+| --- | ---: | ---: | ---: | ---: |
+| [LibriSpeech test-clean · WER](experiments/asr/adapted-official-en.csv) | 2,620 | 12.56% | **10.37%** | 10.19% |
+| [AISHELL-1 test · CER](experiments/asr/adapted-official-zh.csv) | 7,176 | 16.32% | **12.53%** | 11.48% |
 
-[98.16 MB 中英文离线包](experiments/asr/SMALL.md)含代码、配置和两种语言的紧凑模型，完整测试为 **12.56% WER、16.32% CER**，分别比上表多 0.66 和 0.01 个百分点。运行时还需 Kaldi/OpenFst 等通用依赖。构图产生临时文件，若保留缓存以便重复听写，本机额外占用约 1.61 GB。
+默认逐句识别不读取其他录音，仍未达到英文 8%、普通话 12% 的目标。显式传入同一人的整批音频时，普通话低于 12%。批量条件下可以使用后续录音，不能当作实时转写成绩。
 
-[完整报告和本地听写](experiments/asr/OFFICIAL.md) · [模型与规则对照](experiments/asr/CORPUS.md) · [短会话历史适配](experiments/asr/OFFICIAL.md#短会话适配)
+交付包包含代码、配置和全部双语参数。另需 Python、NumPy、Kaldi 和 OpenFst 等运行环境。展开后的本机缓存约 1.66 GB，首次构图另需临时空间。
 
-英文用 100.17 小时语音重建三音素树，采用单路四元重排。普通话用 149.78 小时训练清单，结合基频、说话人变换和双路候选。两种语言共用 40,370 字节的压缩 Python 客户端源码，英文与普通话的模型、解码图和语言表分别约 1,665 MiB 和 878 MiB，另需运行库。英文完整测试还未达到个位数 WER。
+[上代小包](experiments/asr/SMALL.md) · [未压缩版完整评测](experiments/asr/OFFICIAL.md) · [模型与规则对照](experiments/asr/CORPUS.md) · [仅用历史录音适配](experiments/asr/OFFICIAL.md#短会话适配)
 
 <details>
 <summary>早期小样本结果和便携版</summary>

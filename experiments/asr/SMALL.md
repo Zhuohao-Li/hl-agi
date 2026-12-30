@@ -1,5 +1,7 @@
 # 100 MB 内的中英文离线听写
 
+本页记录[第一代小包的代码和结果](https://github.com/Zhuohao-Li/hl-agi/tree/10c1ae4/experiments/asr)。按本页命令复测请使用该版本。当前版本见[短句适配与同人批量听写](ADAPTED.md)。
+
 [冻结的程序](https://github.com/Zhuohao-Li/hl-agi/commit/190dcf5)将两种语言的推理代码、配套脚本、配置和模型放在一个 **98,161,207 字节**的 Python 应用里。推理只用 CPU，采用传统 GMM-HMM、有限状态图和手写重排规则。训练集提供声学参数和语言统计。没有神经网络、录音库、联网推理或测试转写表。
 
 ## 完整测试结果
