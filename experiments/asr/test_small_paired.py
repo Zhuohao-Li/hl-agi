@@ -94,3 +94,28 @@ def test_full_adapted_results(lang, clips, n, previous, isolated, offline, speak
         )
         == new
     )
+
+
+def test_english_vocabulary_comparison_keeps_every_partition():
+    directory = Path(__file__).parent
+    with (directory / "base-vocab-official-en.csv").open() as stream:
+        base = list(csv.DictReader(stream))
+    with (directory / "adapted-official-en.csv").open() as stream:
+        expanded = list(csv.DictReader(stream))
+    fields = ("lang", "sample", "speaker", "clips", "reference", "previous")
+    for old, new in zip(base, expanded, strict=True):
+        assert all(old[k] == new[k] for k in fields)
+        for mode in ("isolated", "offline"):
+            new["base_" + mode] = old[mode]
+    assert impact(expanded, "en", "base_isolated", "isolated", grouped=True)[:4] == (
+        52576,
+        5819,
+        5452,
+        (33, 2, 5),
+    )
+    assert impact(expanded, "en", "base_offline", "offline", grouped=True)[:4] == (
+        52576,
+        5721,
+        5357,
+        (33, 3, 4),
+    )
