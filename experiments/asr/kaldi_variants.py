@@ -5,12 +5,16 @@ and rescore. The latter compares the OpenSLR 11 1e-7 trigram alone and with
 the two unchanged VoxForge passes at the existing kaldi_scaled settings.
 Control copies the scale SAT graph. Multi keeps its word list, and expand
 keeps a single reading per word while adding 10,000 OpenSLR 11 unigrams.
+
+Reuse a prepared graph and its ConstArpa with a compatible acoustic fit:
+python -m experiments.asr.kaldi_variants evaluate expand --system scale --split confirm
 """
 
 import argparse
 import gzip
 import re
 import shutil
+import subprocess
 from collections import defaultdict
 from pathlib import Path
 
@@ -29,7 +33,11 @@ from . import (
 )
 
 SPLITS = ("dev", "validation")
+EVALUATION = (*SPLITS, "confirm")
+SYSTEMS = ("scale", "wide")
 VARIANTS = ("control", "multi", "expand")
+FIXED = ("tree", "final.mat", "splice_opts", "cmvn_opts", "phones.txt")
+MODELS = ("final.mdl", "final.alimdl")
 
 
 def readings(lines, phones):
@@ -144,26 +152,23 @@ def workspace(base, variant):
     return root
 
 
+def manifest(trained):
+    stamp = (trained / "train.sha256").read_text()
+    if not stamp.strip() or (trained / "exp/sat/.complete").read_text() != stamp:
+        raise ValueError("Mismatched SAT training manifest")
+    return stamp
+
+
 def graph(base, variant):
     root = workspace(base, variant)
     trained = base / "scale/en"
     sat = trained / "exp/sat"
-    stamp = (trained / "train.sha256").read_text()
-    if not stamp.strip() or (sat / ".complete").read_text() != stamp:
-        raise ValueError("Mismatched SAT training manifest")
+    stamp = manifest(trained)
     root.mkdir(parents=True)
     kaldi_setup.configure(root, "en", base / "source", base / "env/bin")
     model = root / "exp/sat"
     model.mkdir(parents=True)
-    for name in (
-        "tree",
-        "final.mat",
-        "final.mdl",
-        "final.alimdl",
-        "splice_opts",
-        "cmvn_opts",
-        "phones.txt",
-    ):
+    for name in (*FIXED, *MODELS):
         shutil.copyfile(sat / name, model / name)
     (model / ".complete").write_text(stamp)
     if variant == "control":
@@ -193,16 +198,50 @@ def report(system, split, rows):
     print(f"{system} {split} WER={errors}/{total} ({errors / total:.2%})", flush=True)
 
 
+def direct(root, data, split, nj):
+    kaldi_scale_decode.inputs(data, root / "data" / split)
+    jobs = min(nj, len(kaldi_scale_decode.keys(data / "spk2utt")))
+    return kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=jobs)
+
+
 def decode(base, variant, nj):
     root = workspace(base, variant)
     if nj < 1 or not (root / "exp/sat/graph_direct/HCLG.fst").is_file():
         raise ValueError("Expected a built graph and positive job count")
     for split in SPLITS:
         data = base / "en/data" / split
-        kaldi_scale_decode.inputs(data, root / "data" / split)
-        jobs = min(nj, len(kaldi_scale_decode.keys(data / "spk2utt")))
-        hyp = kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=jobs)
+        hyp = direct(root, data, split, nj)
         report(variant, split, kaldi_score.read(data, root / "exp/sat/graph_direct/words.txt", hyp))
+
+
+def paired(base, root, label, split, *, fourgram=False):
+    for name in ("vox", "adapt"):
+        for item in (f"graph_{name}", f"decode_{name}_{split}"):
+            kaldi_refresh.link(base / "en/exp/vox" / item, root / "exp/vox" / item)
+    kaldi_full.rescore(root, split, fourgram=fourgram)
+    lm = "fourgram" if fourgram else "full"
+    main = kaldi_fusion.Source(root, lm, 18)
+    with kaldi_fusion.session(root, split) as engine:
+        single = engine.blend({main: 1})
+        if fourgram:
+            fused = engine.blend(
+                {
+                    main: 2,
+                    kaldi_fusion.Source(root, "vox"): 1,
+                    kaldi_fusion.Source(root, "adapt"): 1,
+                }
+            )
+        else:
+            fused = kaldi_scaled.predict(root, split, "en")
+    data = base / "en/data" / split
+    before, after = (kaldi_score.compare(data, hyps) for hyps in (single, fused))
+    report(f"{label} {lm}18", split, before)
+    report(f"{label} scaled", split, after)
+    delta = [b[3] - a[3] for a, b in zip(before, after, strict=True)]
+    print(
+        f"{label} {split} paired={len(delta)} better={sum(d < 0 for d in delta)} "
+        f"same={delta.count(0)} worse={sum(d > 0 for d in delta)}"
+    )
 
 
 def rescore(base, variant):
@@ -215,26 +254,74 @@ def rescore(base, variant):
     # Build a private ConstArpa. Expansion changes the IDs even for old words.
     kaldi_full.build(root)
     for split in SPLITS:
-        kaldi_full.rescore(root, split)
-        for name in ("vox", "adapt"):
-            for item in (f"graph_{name}", f"decode_{name}_{split}"):
-                kaldi_refresh.link(base / "en/exp/vox" / item, root / "exp/vox" / item)
-        with kaldi_fusion.session(root, split) as engine:
-            single = engine.blend({kaldi_fusion.Source(root, "full", 18): 1})
-        fused = kaldi_scaled.predict(root, split, "en")
-        data = base / "en/data" / split
-        report(f"{variant} full18", split, kaldi_score.compare(data, single))
-        report(f"{variant} scaled", split, kaldi_score.compare(data, fused))
+        paired(base, root, variant, split)
+
+
+def transitions(base, model):
+    # Read the models themselves rather than trusting cached transition dumps.
+    return subprocess.run(
+        [base / "env/bin/copy-transition-model", "--binary=true", model, "-"],
+        stdout=subprocess.PIPE,
+        check=True,
+    ).stdout
+
+
+def transfer(base, variant, system, *, fourgram=False):
+    """Share HCLG only when the tree, model transitions and feature settings agree."""
+    if system not in SYSTEMS:
+        raise ValueError("Expected scale or wide")
+    source = workspace(base, variant)
+    trained = base / system / "en"
+    manifest(trained)
+    seed, sat = source / "exp/sat", trained / "exp/sat"
+    if (seed / ".complete").read_text() != manifest(base / "scale/en"):
+        raise ValueError("Mismatched graph training manifest")
+    check_phones(trained / "data/lang", source / "data/lang")
+    for name in FIXED:
+        if (seed / name).read_bytes() != (sat / name).read_bytes():
+            raise ValueError(f"Incompatible {name}")
+    expected = transitions(base, seed / "final.mdl")
+    if not expected or any(transitions(base, sat / m) != expected for m in MODELS):
+        raise ValueError("Incompatible transition model")
+    language = "lang_fourgram" if fourgram else "lang_full"
+    archive = kaldi_full.FOURGRAM.name if fourgram else "3-gram.pruned.1e-7.arpa.gz"
+    stamp = (source / "data" / language / "source.md5").read_text().split()
+    if stamp != [kaldi_full.CHECKSUMS[archive], archive]:
+        raise ValueError("Unexpected ConstArpa training archive")
+    root = source.parent / system / variant
+    if root.resolve() != root:
+        raise ValueError("Refusing a symlinked evaluation workspace")
+    kaldi_setup.configure(root, "en", base / "source", base / "env/bin")
+    kaldi_refresh.link(trained / "train.sha256", root / "train.sha256")
+    for name in (*FIXED, *MODELS, ".complete"):
+        kaldi_refresh.link(sat / name, root / "exp/sat" / name)
+    kaldi_refresh.link(seed / "graph_direct", root / "exp/sat/graph_direct")
+    for name in ("lang_books", language):
+        kaldi_refresh.link(source / "data" / name, root / "data" / name)
+    return root
+
+
+def evaluate(base, variant, system, split, nj, *, fourgram=False):
+    if split not in EVALUATION or nj < 1:
+        raise ValueError("Expected dev, validation or confirm and a positive job count")
+    root = transfer(base, variant, system, fourgram=fourgram)
+    direct(root, base / "en/data" / split, split, nj)
+    paired(base, root, f"{system}/{variant}", split, fourgram=fourgram)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("coverage", "graph", "decode", "rescore"))
+    parser.add_argument("action", choices=("coverage", "graph", "decode", "rescore", "evaluate"))
     parser.add_argument("variant", choices=VARIANTS, nargs="?")
     parser.add_argument("--base", type=Path, default=kaldi_setup.BASE)
     parser.add_argument("--nj", type=int, default=2)
+    parser.add_argument("--system", choices=SYSTEMS)
+    parser.add_argument("--split", choices=EVALUATION)
+    parser.add_argument("--fourgram", action="store_true", help="Use a prepared four-gram LM")
     args = parser.parse_args()
     base = args.base.resolve()
+    if args.action != "evaluate" and (args.system or args.split or args.fourgram):
+        parser.error("--system, --split and --fourgram are for evaluate only")
     if args.action == "coverage":
         coverage(base)
     elif not args.variant:
@@ -243,6 +330,10 @@ def main():
         graph(base, args.variant)
     elif args.action == "rescore":
         rescore(base, args.variant)
+    elif args.action == "evaluate":
+        if not args.system or not args.split:
+            parser.error("Specify --system and --split to evaluate")
+        evaluate(base, args.variant, args.system, args.split, args.nj, fourgram=args.fourgram)
     else:
         decode(base, args.variant, args.nj)
 

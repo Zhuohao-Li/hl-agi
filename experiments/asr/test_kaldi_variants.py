@@ -154,7 +154,9 @@ def test_rescore_preserves_variant_word_ids_and_uses_only_requested_vox_lattices
         (folder / "id_map.tsv").write_text("utt original\n")
     calls = []
     monkeypatch.setattr(variants.kaldi_full, "build", lambda path: calls.append((path, "build")))
-    monkeypatch.setattr(variants.kaldi_full, "rescore", lambda *args: calls.append(args))
+    monkeypatch.setattr(
+        variants.kaldi_full, "rescore", lambda *args, fourgram: calls.append((*args, fourgram))
+    )
 
     def blend(self, sources):
         assert self.root == root
@@ -162,14 +164,80 @@ def test_rescore_preserves_variant_word_ids_and_uses_only_requested_vox_lattices
         assert (root / "exp/vox/decode_vox_dev").resolve() == vox / "decode_vox_dev"
         assert not (root / "data" / self.split / "text").exists()
         assert {(s.graph, s.lmwt, w) for s, w in sources.items()} in (
-            {("full", 18, 1)},
-            {("full", 18, 2), ("vox", None, 1), ("adapt", None, 1)},
+            {(lm, 18, 1)},
+            {(lm, 18, 2), ("vox", None, 1), ("adapt", None, 1)},
         )
         return {"utt": ["a"] if len(sources) > 1 else ["b"]}
 
     monkeypatch.setattr(variants.kaldi_fusion._Session, "blend", blend)
+    lm = "full"
     variants.rescore(tmp_path, variant)
-    assert calls == [(root, "build"), (root, "dev"), (root, "validation")]
+    assert calls == [(root, "build"), (root, "dev", False), (root, "validation", False)]
     output = capsys.readouterr().out
     assert "full18 dev WER=1/1" in output
     assert "scaled validation WER=0/1" in output
+    assert "paired=1 better=1 same=0 worse=0" in output
+    lm = "fourgram"
+    variants.paired(tmp_path, root, variant, "dev", fourgram=True)
+    assert calls[-1] == (root, "dev", True)
+
+
+def test_transfer_requires_matching_tree_and_actual_transitions(tmp_path, monkeypatch):
+    graph = variants.workspace(tmp_path, "expand")
+    wide = tmp_path / "wide/en"
+    for root, stamp in ((tmp_path / "scale/en", "initial"), (wide, "wide"), (graph, "initial")):
+        sat = root / "exp/sat"
+        sat.mkdir(parents=True)
+        (sat / ".complete").write_text(stamp)
+        (root / "train.sha256").write_text(stamp)
+        for name in (*variants.FIXED, *variants.MODELS):
+            (sat / name).write_bytes(b"same")
+        lang = root / "data/lang"
+        lang.mkdir(parents=True)
+        (lang / "phones.txt").write_text("AH 1\n")
+        (lang / "topo").write_text("same")
+    (graph / "exp/sat/graph_direct").mkdir()
+    for name in ("lang_books", "lang_full", "lang_fourgram"):
+        (graph / "data" / name).mkdir()
+    for name, archive in (
+        ("lang_full", "3-gram.pruned.1e-7.arpa.gz"),
+        ("lang_fourgram", "4-gram.arpa.gz"),
+    ):
+        (graph / "data" / name / "source.md5").write_text(
+            f"{variants.kaldi_full.CHECKSUMS[archive]}  {archive}\n"
+        )
+    monkeypatch.setattr(variants.kaldi_setup, "configure", lambda *_: None)
+    monkeypatch.setattr(variants, "transitions", lambda _, path: path.read_bytes())
+    for name in ("tree", "final.mat", "final.mdl", "final.alimdl"):
+        file = wide / "exp/sat" / name
+        file.write_bytes(b"changed")
+        with pytest.raises(ValueError, match="Incompatible"):
+            variants.transfer(tmp_path, "expand", "wide")
+        file.write_bytes(b"same")
+    target = variants.transfer(tmp_path, "expand", "wide")
+    assert (target / "exp/sat/final.mdl").resolve() == wide / "exp/sat/final.mdl"
+    assert (target / "exp/sat/graph_direct").resolve() == graph / "exp/sat/graph_direct"
+    assert (target / "data/lang_full").resolve() == graph / "data/lang_full"
+    assert not (target / "data/lang_fourgram").exists()
+    assert variants.transfer(tmp_path, "expand", "wide", fourgram=True) == target
+    assert (target / "data/lang_fourgram").resolve() == graph / "data/lang_fourgram"
+    (graph / "data/lang_full/source.md5").write_text("changed")
+    with pytest.raises(ValueError, match="ConstArpa"):
+        variants.transfer(tmp_path, "expand", "wide")
+
+
+def test_evaluate_requires_explicit_allowed_split_and_parent(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="Expected scale"):
+        variants.evaluate(tmp_path, "expand", "other", "dev", 1)
+    with pytest.raises(ValueError, match="Expected dev"):
+        variants.evaluate(tmp_path, "expand", "scale", "other", 1)
+    calls = []
+    target = tmp_path / "evaluation"
+    monkeypatch.setattr(variants, "transfer", lambda *args, fourgram: target)
+    monkeypatch.setattr(variants, "direct", lambda *args: calls.append(args))
+    monkeypatch.setattr(variants, "paired", lambda *args, fourgram: calls.append(args))
+    variants.evaluate(tmp_path, "expand", "scale", "confirm", 2)
+    assert calls == [
+        (target, tmp_path / "en/data/confirm", "confirm", 2),
+        (tmp_path, target, "scale/expand", "confirm"),
+    ]
