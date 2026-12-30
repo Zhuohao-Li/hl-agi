@@ -174,12 +174,15 @@ def test_build_class_fallback_without_shipping_original_syntax(tmp_path, monkeyp
     monkeypatch.setattr(english_text, "sentences", lambda: ["word"])
     monkeypatch.setattr(kaldi_syntax_fit, "build", lambda *a, **kw: b"full")
 
-    def fallback(path, words, syntax, *, temp_dir):
+    def fallback(path, words, syntax, *, temp_dir, common):
+        assert not common
         assert path == source and syntax == b"full"
         assert words.read_text() == "word 0\n"
         return b"trigram", b"neighbor"
 
     monkeypatch.setattr(kaldi_tiny_fit, "build", fallback)
+    with pytest.raises(ValueError, match="--english-class-lm"):
+        small_bundle.build(tmp_path / "bad.pyz", 1, english_common=True)
     small_bundle._pack_syntax(graph, tmp_path / "labels", class_lm=source)
     assert {p.name: p.read_bytes() for p in graph.iterdir()} == {
         "tri.bin": b"trigram",
@@ -206,3 +209,22 @@ def test_neighbor_table_is_bound_to_the_exact_class_grammar(payloads):
         with pytest.raises(ValueError, match="Mismatched"):
             kaldi_tiny.Tiny(current, wrong, words)
     assert np.array_equal(kaldi_tiny_fit._top(np.array([2, 4, 2, 2, 3]), 3), [1, 4, 0])
+
+
+def test_restore_backoff_only_for_unseen_pairs_of_frequent_words(payloads, model):
+    grammar, neighbors, words = payloads
+    pos = struct.calcsize("<4s32sIBBB")
+    header = b"TC02" + grammar[4:pos] + b"\x07" + grammar[pos + 1 :]
+    tied = hashlib.sha256(header).digest() + neighbors
+    enabled = kaldi_tiny.Tiny(header, tied, words)
+    for seq, lp, change in [
+        ((4, 5), -11, -0.125),
+        ((4, 5), -9, 0),
+        ((4, 6), -11, 0),
+        ((6, 5), -11, 0),
+    ]:
+        ctx = (1, 2, lambda _, lp=lp: (lp, -10, -8, -9, -1))
+        old, new = (m.wrap(ctx)[2](seq) for m in (model, enabled))
+        assert new[0] == pytest.approx(old[0] + change)
+        assert new[1:5] == old[1:5]
+        assert new[5] == pytest.approx(old[5] - change)

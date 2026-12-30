@@ -96,7 +96,9 @@ def _pack_speaker(assets, name, *, clean460=False, english_curvature=False):
     (assets / "acoustic" / f"{name}.basis").write_bytes(payload)
 
 
-def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False, class_lm=None):
+def _pack_syntax(
+    graph, labels, *, clean460=False, topic=None, previous=False, class_lm=None, common=False
+):
     """Use exactly the vocabulary that small_lex restores on a fresh host."""
     from . import english_text, kaldi_full, kaldi_syntax_fit, small_lex
 
@@ -114,7 +116,9 @@ def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False, c
         if class_lm is not None:
             from . import kaldi_tiny_fit
 
-            grammar, neighbors = kaldi_tiny_fit.build(class_lm, wordfile, table, temp_dir=tmp)
+            grammar, neighbors = kaldi_tiny_fit.build(
+                class_lm, wordfile, table, temp_dir=tmp, common=common
+            )
             (graph / "tri.bin").write_bytes(grammar)
             (graph / "special.bin").write_bytes(neighbors)
             return
@@ -221,6 +225,7 @@ def build(
     calibration=None,
     english_syntax=False,
     english_class_lm=None,
+    english_common=False,
     clean460=False,
     english_topic=None,
     english_previous=False,
@@ -263,6 +268,8 @@ def build(
         raise ValueError("--english-previous requires --english-topic")
     if english_class_lm is not None and (english_syntax or calibration is None):
         raise ValueError("--english-class-lm requires --calibrate-en without --english-syntax")
+    if english_common and english_class_lm is None:
+        raise ValueError("--english-common requires --english-class-lm")
     syntax = english_syntax or english_class_lm is not None
     if syntax_hours is not None and (not syntax or syntax_hours not in (100, 460)):
         raise ValueError(
@@ -342,6 +349,7 @@ def build(
                             topic=english_topic,
                             previous=english_previous,
                             class_lm=english_class_lm,
+                            common=english_common,
                         )
                     if word_pairs:
                         small_lex.pack_pairs(
@@ -403,6 +411,11 @@ if __name__ == "__main__":
         "--english-syntax",
         action="store_true",
         help="Use class trigrams from the chosen English training split",
+    )
+    parser.add_argument(
+        "--english-common",
+        action="store_true",
+        help="Keep more backoff cost when two common words have no stored transition",
     )
     parser.add_argument(
         "--english-class-lm",
@@ -532,6 +545,7 @@ if __name__ == "__main__":
         calibration=args.calibrate_en,
         english_syntax=args.english_syntax,
         english_class_lm=args.english_class_lm,
+        english_common=args.english_common,
         english_topic=args.english_topic,
         english_previous=args.english_previous,
         syntax_hours=args.syntax_hours,

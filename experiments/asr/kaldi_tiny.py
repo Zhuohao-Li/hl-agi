@@ -21,11 +21,12 @@ class Tiny:
             or hashlib.sha256(labels).digest() != digest
             or n != len(labels.splitlines())
             or k != 160
-            or flag != 3
+            or (flag != 3 and (magic != b"TC02" or flag != 7))
             or not q
             or not bw
         ):
             raise ValueError("Wrong English grammar or word file")
+        self.common = bool(flag & 4)
         raw = lzma.decompress(grammar[fmt.size :])
         if len(raw) != 2 * n + k * k + k**3:
             raise ValueError("Malformed English grammar")
@@ -73,6 +74,10 @@ class Tiny:
             # Quarter-nat costs make matching by score deterministic even on ties.
             coeff = 0.75 if lp == un + bo else 0.15 if lp == bi + bo else 0.0375
             score = 0.9 * (lp + coeff * (cls - lp + 0.5 * bo) + special / 8)
+            # When both words are common, an unseen pair is stronger evidence
+            # than the class average. Keep a fraction of the backoff cost.
+            if self.common and lp == un + bo and rank[a] and rank[b]:
+                score += bo / 8
             return score, un, bi, tri, bo, lp - score
 
         return bos, eos, smoothed

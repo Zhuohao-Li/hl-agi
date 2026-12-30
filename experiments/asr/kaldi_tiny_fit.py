@@ -68,7 +68,7 @@ def _top(values, count):
     return np.r_[stronger, tied]
 
 
-def from_counts(source, rank, counts):
+def from_counts(source, rank, counts, *, common=False):
     digest, group, un, bi, tri = source
     two, three, left, right = counts
     if len(rank) != len(group):
@@ -84,7 +84,7 @@ def from_counts(source, rank, counts):
     def code(x, scale):
         return np.rint(x * scale).clip(-127, 127).astype("i1").tobytes()
 
-    header = struct.pack("<4s32sIBBBB", b"TC02", digest, len(group), K, 2, 4, 3)
+    header = struct.pack("<4s32sIBBBB", b"TC02", digest, len(group), K, 2, 4, 7 if common else 3)
     raw = group.tobytes() + code(un, 4) + code(bi, 4) + code(sparse, 2)
     grammar = header + lzma.compress(raw, preset=3)
     ids = np.argsort(rank)[:TOP]
@@ -98,12 +98,12 @@ def from_counts(source, rank, counts):
     return grammar, hashlib.sha256(grammar).digest() + lzma.compress(raw, preset=3)
 
 
-def from_tokens(tokens, rank, syntax, words):
+def from_tokens(tokens, rank, syntax, words, *, common=False):
     source = _source(syntax, words)
-    return from_counts(source, rank, _counts(tokens, rank, source[1]))
+    return from_counts(source, rank, _counts(tokens, rank, source[1]), common=common)
 
 
-def build(source, words, syntax, *, temp_dir=None):
+def build(source, words, syntax, *, temp_dir=None, common=False):
     """Alternative to from_tokens if only the normalized training corpus remains."""
     source, words = Path(source), Path(words)
     with source.open("rb") as stream:
@@ -116,4 +116,4 @@ def build(source, words, syntax, *, temp_dir=None):
         work = Path(temp)
         rank, _, unused = kaldi_topic_fit._count(source, words, work)
         del unused
-        return from_tokens(work / "tokens", rank, syntax, words)
+        return from_tokens(work / "tokens", rank, syntax, words, common=common)
