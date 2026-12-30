@@ -1,10 +1,12 @@
 """A fixed-point codec for matching Kaldi SAT and alignment GMMs.
 
 Transitions, tree, feature transform and mixture weights stay bit-exact. Store
-means and log precisions (not products), with the second model as integer
-deltas. Kaldi's DiagGmm::Read recomputes the optional Gaussian constants.
+means and log precisions. SAT1 uses absolute fixed-point differences. SAT2
+uses local standard deviations and residuals against the restored model.
+Kaldi's DiagGmm::Read recomputes the optional Gaussian constants.
 """
 
+import bz2
 import struct
 import zlib
 from io import BytesIO
@@ -92,14 +94,19 @@ def _scale(bits):
     return np.array([2 ** (bits - 2), 2 ** (bits - 3)], dtype=np.float32)[:, None, None]
 
 
-def pack(sat, bits=12):
-    """Encode exp/sat into one self-contained byte string, excluding the graph."""
-    scale = _scale(bits)
+def _load(sat):
     sat = Path(sat)
     header, counts, weights, first = _read((sat / _MODELS[0]).read_bytes())
     h, c, w, second = _read((sat / _MODELS[1]).read_bytes())
     if (h, c) != (header, counts):
         raise ValueError("SAT alignment requires matching topology and mixture counts")
+    return sat, header, counts, weights, w, first, second
+
+
+def pack(sat, bits=12):
+    """Encode exp/sat into one self-contained byte string, excluding the graph."""
+    scale = _scale(bits)
+    sat, header, counts, weights, w, first, second = _load(sat)
     pair = np.rint(np.stack((first, second)) * scale)
     pair[1] -= pair[0]
     if not np.all((pair >= -32768) & (pair <= 32767)):
@@ -115,27 +122,93 @@ def pack(sat, bits=12):
     return zlib.compress(buf.getvalue())
 
 
+def _restore(codes, center, step):
+    logp = center[1] + codes[1] * (np.sqrt(2.0) * step)
+    if np.max(np.abs(logp)) > 80:
+        raise ValueError("Invalid SAT2 precision")
+    mean = center[0] + codes[0] * step * np.exp(-0.5 * logp)
+    return np.stack((mean, logp))
+
+
+def _relative(params, center, step):
+    # Local Gaussian KL ~= (delta_mean / sigma)^2 / 2 + delta_logp^2 / 4.
+    # Reconstruct log precision before coding the mean, so both sides use the
+    # same scale and a narrow Gaussian gets a finer grid automatically.
+    logp = np.rint((params[1] - center[1]) / (np.sqrt(2.0) * step))
+    scale = np.exp(0.5 * (center[1] + logp * (np.sqrt(2.0) * step)))
+    q = np.stack((np.rint((params[0] - center[0]) * scale / step), logp))
+    if not np.all(np.abs(q) < 32768):
+        raise ValueError("Out-of-range SAT2 coordinate")
+    return q.astype("<i2")
+
+
+def pack_relative(sat, sat_step=24, si_step=48):
+    """Quantize SAT and alignment means in thousandths of a standard deviation."""
+    if any(type(v) is not int or not 1 <= v <= 500 for v in (sat_step, si_step)):
+        raise ValueError("Expected integer SAT2 steps in [1, 500]")
+    sat, header, counts, weights, w, first, second = _load(sat)
+    qa = _relative(first.astype("f8"), (0, 0), sat_step / 1000)
+    restored = _restore(qa, (0, 0), sat_step / 1000)
+    # Residuals against decoded SAT avoid compounding the first rounding error.
+    qb = _relative(second.astype("f8"), restored, si_step / 1000)
+    buf = BytesIO()
+    buf.write(b"SAT2" + struct.pack("<HHB", sat_step, si_step, 0))
+    for part in [(sat / f).read_bytes() for f in _SIDE] + [header]:
+        buf.write(_int(len(part)) + part)
+    buf.write(counts + weights + w)
+    # Dimension-major byte streams. Reserve -128 as an escape for wider codes.
+    q = np.concatenate((qa, qb)).transpose(0, 2, 1).flatten()
+    wide = np.abs(q) > 127
+    buf.write(np.where(wide, -128, q).astype("i1").tobytes())
+    buf.write(q[wide].astype("<i2").tobytes())
+    return bz2.compress(buf.getvalue())
+
+
+def _unpack_relative(stream, total, dim, sat_step, si_step):
+    q = np.frombuffer(_take(stream, 4 * total * dim), "i1").astype("f8")
+    wide = q == -128
+    q[wide] = np.frombuffer(_take(stream, 2 * int(wide.sum())), "<i2")
+    if np.any(np.abs(q[wide]) < 128) or np.any(q[wide] == -32768):
+        raise ValueError("Invalid SAT2 wide code")
+    qa, qb = q.reshape(2, 2, dim, total).transpose(0, 1, 3, 2)
+    first = _restore(qa, (0, 0), sat_step / 1000)
+    second = _restore(qb, first, si_step / 1000)
+    return np.stack((first, second)).astype("f4")
+
+
 def unpack(data, sat):
     """Materialize a new exp/sat without referring to any training files."""
+    relative = data.startswith(b"BZh")
     try:
-        stream = BytesIO(zlib.decompress(data))
-    except zlib.error as exc:
+        stream = BytesIO(bz2.decompress(data) if relative else zlib.decompress(data))
+    except (ValueError, OSError, EOFError, zlib.error) as exc:
         raise ValueError("Invalid compressed SAT stream") from exc
-    _expect(stream, b"SAT1")
-    scale = _scale(_take(stream, 1)[0])
+    if relative:
+        _expect(stream, b"SAT2")
+        sa, sb, flags = struct.unpack("<HHB", _take(stream, 5))
+        if not 1 <= sa <= 500 or not 1 <= sb <= 500 or flags:
+            raise ValueError("Invalid SAT2 parameters")
+    else:
+        _expect(stream, b"SAT1")
+        scale = _scale(_take(stream, 1)[0])
     files = {name: _take(stream, _size(stream)) for name in _SIDE}
     header = _take(stream, _size(stream))
     dim, pdfs = _shape(header)
     counts = [_size(stream) for _ in range(pdfs)]
     total = sum(counts)
     weights = [_take(stream, total * 4) for _ in _MODELS]
-    raw = _take(stream, total * dim * 4 * 2)
-    if stream.read() or not min(counts):
+    if not min(counts):
+        raise ValueError("Empty SAT mixture")
+    if relative:
+        pair = _unpack_relative(stream, total, dim, sa, sb)
+    else:
+        raw = _take(stream, total * dim * 4 * 2)
+        pair = np.frombuffer(raw, np.uint8).reshape(2, -1).T.copy().view("<i2")
+        pair = pair.reshape(2, 2, dim, total).transpose(0, 1, 3, 2).astype(np.float32)
+        pair[1] += pair[0]
+        pair /= scale
+    if stream.read():
         raise ValueError("Invalid SAT payload")
-    pair = np.frombuffer(raw, np.uint8).reshape(2, -1).T.copy().view("<i2")
-    pair = pair.reshape(2, 2, dim, total).transpose(0, 1, 3, 2).astype(np.float32)
-    pair[1] += pair[0]
-    pair /= scale
     for name, w, (m, logp) in zip(_MODELS, weights, pair, strict=True):
         p = np.exp(logp)
         m *= p

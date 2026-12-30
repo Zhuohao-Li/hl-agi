@@ -218,6 +218,21 @@ def test_mmi_only_replaces_requested_main_model(tmp_path, monkeypatch, languages
             assert z.read(f"acoustic/{name}.sat") == expected
         assert all("mmi" not in path for path in z.namelist())
 
+    def relative(sat, step, alignment_step):
+        original = small_bundle.BASE / small_run.ROOTS["en"] / "exp/sat"
+        assert sat == (tmp_path / "en/export/exp/sat" if "en" in languages else original)
+        assert (step, alignment_step) == (24, 48)
+        return b"relative"
+
+    monkeypatch.setattr(small_bundle.small_acoustic, "pack_relative", relative)
+    small_bundle.build(app, 1000, english_step=24, mmi=fits.get("en"), mmi_zh=fits.get("zh"))
+    with ZipFile(app) as z:
+        assert z.read("acoustic/en.sat") == b"relative"
+        assert z.read("acoustic/zh.sat") == (b"zh" if "zh" in languages else b"original")
+        assert z.read("acoustic/tree.sat") == b"original"
+    with pytest.raises(ValueError, match="step"):
+        small_bundle.build(app, 1000, english_step=251)
+
 
 def test_mandarin_refinement_applies_to_both_chinese_bases_only(tmp_path, monkeypatch):
     from experiments.asr import kaldi_setup, small_acoustic, small_adapt, small_graph, small_zh

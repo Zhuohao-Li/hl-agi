@@ -69,6 +69,7 @@ def build(
     refine_zh=False,
     word_pairs=False,
     english_entropy=False,
+    english_step=None,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -76,6 +77,8 @@ def build(
         raise ValueError("--refine-zh requires speaker bases")
     if word_pairs and lexicon is None:
         raise ValueError("--word-pairs requires --lexicon")
+    if english_step is not None and (type(english_step) is not int or not 1 <= english_step <= 250):
+        raise ValueError("Expected an integer English quantization step in [1, 250]")
     if output.suffix != ".pyz" or output.is_symlink():
         raise ValueError("Choose a regular .pyz output")
     output.parent.mkdir(exist_ok=True, parents=True)
@@ -86,7 +89,15 @@ def build(
         fits = {"en": mmi, "zh": mmi_zh}
         for name, folder in small_run.ROOTS.items():
             sat = BASE / folder / "exp/sat"
-            if fits.get(name) is not None:
+            if name == "en" and english_step:
+                if mmi is not None:
+                    from . import small_mmi
+
+                    # Quantize the original floats only after validating the unmodified export.
+                    small_mmi.packed(mmi, sat, lang="en")
+                    sat = mmi / "export/exp/sat"
+                data = small_acoustic.pack_relative(sat, english_step, 2 * english_step)
+            elif fits.get(name) is not None:
                 from . import small_mmi
 
                 data = small_mmi.packed(fits[name], sat, lang=name)
@@ -137,6 +148,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
     parser.add_argument(
+        "--english-step",
+        type=int,
+        help="English GMM precision in thousandths of a standard deviation",
+    )
+    parser.add_argument(
         "--english-entropy", action="store_true", help="Encode conditional word ranks and costs"
     )
     parser.add_argument("--no-basis", action="store_true", help="Omit short-clip speaker bases")
@@ -162,5 +178,6 @@ if __name__ == "__main__":
         refine_zh=args.refine_zh,
         word_pairs=args.word_pairs,
         english_entropy=args.english_entropy,
+        english_step=args.english_step,
     )
     print(dict(sizes), sizes.total(), "bytes")

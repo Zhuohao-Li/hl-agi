@@ -1,3 +1,4 @@
+import bz2
 import struct
 
 import numpy as np
@@ -76,3 +77,52 @@ def test_corruption_and_overwrite(source, tmp_path):
         codec.unpack(data, tmp_path)
     assert sentinel.read_bytes() == b"keep"
     assert not (tmp_path / "tree").exists()
+
+
+@pytest.mark.parametrize("sa,sb", [(24, 48), (8, 8), (40, 80)])
+def test_relative_error_bound(source, tmp_path, sa, sb):
+    payload = codec.pack_relative(source, sa, sb)
+    assert payload == codec.pack_relative(source, sa, sb)
+    originals = {p.name: p.read_bytes() for p in source.iterdir()}
+    source.rename(tmp_path / "offline")
+    out = tmp_path / "relative"
+    codec.unpack(payload, out)
+    for name in codec._SIDE:
+        assert (out / name).read_bytes() == originals[name]
+    for name, step in zip(codec._MODELS, [sa / 1000, sb / 1000], strict=True):
+        before = codec._read(originals[name])
+        after = codec._read((out / name).read_bytes())
+        assert before[:3] == after[:3]
+        x, y = before[3], after[3]
+        # Precision is decoded first. The mean grid uses the decoded standard deviation.
+        assert np.max(np.abs(x[1] - y[1])) <= step / np.sqrt(2) + 1e-6
+        assert np.max(np.abs(x[0] - y[0]) * np.exp(y[1] / 2)) <= step / 2 + 1e-6
+
+
+def test_relative_rejects_malformed_payload(source, tmp_path):
+    for bad in (0, -3, 1.5, True, 501):
+        with pytest.raises(ValueError, match="steps"):
+            codec.pack_relative(source, si_step=bad)
+    out = tmp_path / "broken"
+    payload = codec.pack_relative(source)
+    raw = bz2.decompress(payload)
+    with pytest.raises(ValueError, match="compressed"):
+        codec.unpack(payload[:-1], out)
+    with pytest.raises(ValueError, match="parameters"):
+        codec.unpack(bz2.compress(raw[:4] + bytes(2) + raw[6:]), out)
+    with pytest.raises(ValueError, match="payload"):
+        codec.unpack(bz2.compress(raw + b"junk"), out)
+    with pytest.raises(ValueError, match="Truncated"):
+        codec.unpack(bz2.compress(raw[:-2]), out)
+    assert not out.exists()
+
+
+def test_relative_refuses_wide_overflow_or_overwrite(source, tmp_path):
+    with pytest.raises(ValueError, match="range"):
+        codec._relative(np.array([[40.0], [0.0]]), (0, 0), 0.001)
+    payload = codec.pack_relative(source)
+    (tmp_path / "tree").write_bytes(b"safe")
+    with pytest.raises(FileExistsError):
+        codec.unpack(payload, tmp_path)
+    assert (tmp_path / "tree").read_bytes() == b"safe"
+    assert not (tmp_path / "final.mdl").exists()
