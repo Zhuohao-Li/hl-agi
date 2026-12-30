@@ -68,6 +68,7 @@ def test_mmi_isolated_workspace(tmp_path, monkeypatch):
     (source / "train.sha256").write_text("new")
     for file in (
         "tree",
+        "phones.txt",
         "final.mat",
         "final.mdl",
         "final.alimdl",
@@ -88,4 +89,5 @@ def test_mmi_isolated_workspace(tmp_path, monkeypatch):
     assert (root / "exp/sat/graph_direct").resolve() == sat / "graph_direct"
     assert (root / "exp/mmi/final.mdl").read_text() == "boosted"
     assert (root / "exp/sat/final.mdl").read_text() == "new"
+    assert (root / "exp/sat/phones.txt").resolve() == sat / "phones.txt"
     assert not (root / "exp/sat").is_symlink()

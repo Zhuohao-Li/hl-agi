@@ -37,6 +37,7 @@ def mmi_workspace(base, lang):
     sat = trained / "exp/sat"
     for name in (
         "tree",
+        "phones.txt",
         "final.mat",
         "final.mdl",
         "final.alimdl",
