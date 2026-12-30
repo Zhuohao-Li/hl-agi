@@ -40,13 +40,18 @@ def single(root, split):
 def gated(root, split):
     """Use the first-pass lattice if the speaker transform stayed at identity."""
     root = Path(root).resolve()
+    # The small speaker-adapted model benefits from a less peaked posterior.
+    # Apply the same temperature to acoustic and language costs before MBR.
+    compact = (root / "exp/sat/graph_direct/basis.mat").is_file()
+    temperature = 1.5 if compact else 1
     active = kaldi_gate.by_utterance(root, split)
     result = {}
     with kaldi_fusion.session(root, split) as engine:
         for applied in sorted(set(active.values())):
             rescore(root, split, fourgram=True, first_pass=not applied)
-            source = kaldi_fusion.Source(root, "fourgram", 15, first_pass=not applied)
-            hyps = engine.blend({source: 1})
+            source = kaldi_fusion.Source(root, "fourgram", 15, temperature, first_pass=not applied)
+            # A small reward makes it slightly less costly to retain a short word.
+            hyps = engine.blend({source: 1}, penalty=-0.25 if compact else 0)
             if hyps.keys() != active.keys():
                 raise ValueError("Rescored English lattices do not match the utterance map")
             result.update({k: hyps[k] for k, used in active.items() if used == applied})

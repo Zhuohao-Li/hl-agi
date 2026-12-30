@@ -159,24 +159,31 @@ def test_identity_transform_uses_only_first_pass_when_needed(recipe, monkeypatch
     active = {"a": True, "b": False}
     monkeypatch.setattr(kaldi_full.kaldi_gate, "by_utterance", lambda *_: active)
     calls = []
+    temperatures = []
 
     def rescore(root, split, *, fourgram, first_pass):
         assert split == "demo" and fourgram
         calls.append(first_pass)
 
-    def decode(self, sources):
+    def decode(self, sources, penalty):
         (source,) = sources
         assert source.first_pass == calls[-1] and source.lmwt == 15
+        assert penalty == (-0.25 if source.temperature == 1.5 else 0)
+        temperatures.append(source.temperature)
         return {k: ["first" if source.first_pass else "adapted"] for k in active}
 
     monkeypatch.setattr(kaldi_full, "rescore", rescore)
     monkeypatch.setattr(kaldi_full.kaldi_fusion._Session, "blend", decode)
     assert kaldi_full.gated(recipe, "demo") == {"a": ["adapted"], "b": ["first"]}
     assert calls == [True, False]
+    assert temperatures == [1, 1]
+    (recipe / "exp/sat/graph_direct/basis.mat").touch()
+    kaldi_full.gated(recipe, "demo")
+    assert temperatures[2:] == [1.5, 1.5]
     active["a"] = False
     calls.clear()
     assert kaldi_full.gated(recipe, "demo") == {"a": ["first"], "b": ["first"]}
     assert calls == [True]
-    monkeypatch.setattr(kaldi_full.kaldi_fusion._Session, "blend", lambda *_: {})
+    monkeypatch.setattr(kaldi_full.kaldi_fusion._Session, "blend", lambda *_, **kwargs: {})
     with pytest.raises(ValueError, match="utterance map"):
         kaldi_full.gated(recipe, "demo")
