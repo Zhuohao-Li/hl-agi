@@ -2,6 +2,7 @@
 
 Run python -m experiments.asr.small_eval en --base runs/small/kaldi --output runs/en.csv
 after restoring the package. Use zh --blend for both Mandarin acoustic fits.
+Use --split validation to check a second development sample without a full-size comparator.
 Use --stage decode --work DIR to run the acoustic search first. --stage score
 can then use new language tables, after verifying input and result file digests.
 The decoder receives no references, corpus IDs, old lattices or original model files.
@@ -26,10 +27,12 @@ from . import (
     kaldi_scale_decode,
     kaldi_score,
     kaldi_size,
+    kaldi_validation,
 )
 from .kaldi_setup import BASE
 
 HERE = Path(__file__).parent
+SPLITS = ("validation", "confirm", "official")
 PRIMARY = {"en": "variants/en/deep/expand", "zh": "context/zh"}
 CONFIRM = {"en": ("deep", "single"), "zh": ("context", "blend")}
 
@@ -178,7 +181,7 @@ def _bases(models, sessions):
 def recognize(
     base, lang, split, work, *, blend=False, nj=8, stage="both", sessions=False, first_pass=None
 ):
-    if lang not in PRIMARY or split not in ("confirm", "official") or nj < 1:
+    if lang not in PRIMARY or split not in SPLITS or nj < 1:
         raise ValueError("Expected a language, evaluation split and positive job count")
     if (blend and lang != "zh") or (split == "official" and nj != 8):
         raise ValueError("Only Mandarin supports --blend. Official runs require eight jobs")
@@ -248,14 +251,17 @@ def score(lang, split, hyps):
             return _pair(rows, list(csv.DictReader(f)), ("lang", "sample", "speaker"), "final")
 
     data = BASE / lang / "data" / split
-    records = [r for r in kaldi_confirm.records() if r[2] == lang]
+    sample = {"confirm": kaldi_confirm, "validation": kaldi_validation}[split]
+    records = [r for r in sample.records() if r[2] == lang]
     mapping = kaldi_breakdown._check_tables(data, lang, split, records, require_features=True)
     if hyps.keys() != mapping.keys():
-        raise ValueError("Incomplete predictions on confirmation data")
+        raise ValueError(f"Incomplete predictions on {split} data")
     rows = [
         {"lang": lang, "split": split, "id": key, "reference": n, "recognized": m, "final": e}
         for key, n, m, e in kaldi_score.compare(data, hyps, characters=lang == "zh")
     ]
+    if split == "validation":
+        return rows
     system, field = CONFIRM[lang]
     with (HERE / f"kaldi-{system}-{lang}-confirm.csv").open() as f:
         return _pair(rows, list(csv.DictReader(f)), ("lang", "split", "id"), field)
@@ -265,7 +271,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("lang", choices=PRIMARY)
     p.add_argument("--base", type=Path, required=True, help="Restored kaldi directory")
-    p.add_argument("--split", choices=("confirm", "official"), default="confirm")
+    p.add_argument("--split", choices=SPLITS, default="confirm")
     p.add_argument("--blend", action="store_true", help="Use both Mandarin acoustic models")
     p.add_argument("--sessions", action="store_true", help="Offline batch adaptation per speaker")
     p.add_argument("--first-pass", type=Path, help="Reuse verified isolated SI lattices only")
@@ -307,8 +313,12 @@ def main():
             writer.writerows(rows)
         csvfile.replace(args.output)
 
-    n, old, new = (sum(r[k] for r in rows) for k in ("reference", "full", "final"))
+    n, new = (sum(r[k] for r in rows) for k in ("reference", "final"))
     metric = "WER" if args.lang == "en" else "CER"
+    if args.split == "validation":
+        print(f"{args.lang} validation {len(hyps)} clips {metric} {new}/{n} ({new / n:.2%})")
+        return
+    old = sum(r["full"] for r in rows)
     print(
         f"{args.lang} {args.split} {len(hyps)} clips {metric} "
         f"full {old}/{n} ({old / n:.2%}), small {new}/{n} ({new / n:.2%}), "

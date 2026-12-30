@@ -96,25 +96,30 @@ def test_mandarin_uses_private_character_model(tmp_path, monkeypatch, blend):
     assert name == split and cache == base.parent / "asr/kaldi_charlm"
 
 
-def test_confirm_checks_completeness_and_pairs_by_id(tmp_path, monkeypatch):
+@pytest.mark.parametrize("split", ["confirm", "validation"])
+def test_dev_checks_completeness_and_pairs_by_id_when_available(tmp_path, monkeypatch, split):
     monkeypatch.setattr(bench, "BASE", tmp_path)
     monkeypatch.setattr(bench, "HERE", tmp_path)
     rows = [(tmp_path / f"{i}.wav", "cat sat", "en", f"1-1-{i}") for i in range(2)]
-    monkeypatch.setattr(bench.kaldi_confirm, "records", lambda: rows)
-    items = [(p, text, f"confirm-en-{i:03d}", key) for i, (p, text, _, key) in enumerate(rows)]
-    kaldi_data.write_rows("en", tmp_path / "en", "confirm", items)
-    data = tmp_path / "en/data/confirm"
+    monkeypatch.setattr(getattr(bench, f"kaldi_{split}"), "records", lambda: rows)
+    items = [(p, text, f"{split}-en-{i:03d}", key) for i, (p, text, _, key) in enumerate(rows)]
+    kaldi_data.write_rows("en", tmp_path / "en", split, items)
+    data = tmp_path / "en/data" / split
     for source, target in [("utt2spk", "feats.scp"), ("spk2utt", "cmvn.scp")]:
         shutil.copy(data / source, data / target)
     (tmp_path / "kaldi-deep-en-confirm.csv").write_text(
         "lang,split,id,reference,single\nen,confirm,1-1-1,2,0\nen,confirm,1-1-0,2,1\n"
     )
-    hyps = {"confirm-en-000-000000": ["cat"]}
+    hyps = {f"{split}-en-000-000000": ["cat"]}
     with pytest.raises(ValueError, match="Incomplete"):
-        bench.score("en", "confirm", hyps)
-    hyps["confirm-en-001-000001"] = []
-    scores = bench.score("en", "confirm", hyps)
-    assert [(r["full"], r["final"]) for r in scores] == [(1, 1), (0, 2)]
+        bench.score("en", split, hyps)
+    hyps[f"{split}-en-001-000001"] = []
+    scores = bench.score("en", split, hyps)
+    assert [r["final"] for r in scores] == [1, 2]
+    if split == "confirm":
+        assert [r["full"] for r in scores] == [1, 0]
+    else:
+        assert all("full" not in r for r in scores)
 
 
 def test_official_group_counts_and_duplicate_keys_must_match():
