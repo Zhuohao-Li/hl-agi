@@ -372,12 +372,17 @@ def transfer(base, variant, system, *, fourgram=False):
     return root
 
 
-def evaluate(base, variant, system, split, nj, *, fourgram=False):
+def evaluate(base, variant, system, split, nj, *, fourgram=False, both=False):
     if split not in EVALUATION or nj < 1:
         raise ValueError("Expected dev, validation or confirm and a positive job count")
-    root = transfer(base, variant, system, fourgram=fourgram)
+    # Compile both language scores from exactly the same acoustic search.
+    orders = (False, True) if both else (fourgram,)
+    root = transfer(base, variant, system, fourgram=orders[0])
+    if both and transfer(base, variant, system, fourgram=True) != root:
+        raise ValueError("Expected a shared acoustic workspace")
     direct(root, base / "en/data" / split, split, nj)
-    paired(base, root, f"{system}/{variant}", split, fourgram=fourgram)
+    for order in orders:
+        paired(base, root, f"{system}/{variant}", split, fourgram=order)
 
 
 def main():
@@ -388,11 +393,13 @@ def main():
     parser.add_argument("--nj", type=int, default=2)
     parser.add_argument("--system", choices=SYSTEMS)
     parser.add_argument("--split", choices=EVALUATION)
-    parser.add_argument("--fourgram", action="store_true", help="Use a prepared four-gram LM")
+    lms = parser.add_mutually_exclusive_group()
+    lms.add_argument("--fourgram", action="store_true", help="Use a prepared four-gram LM")
+    lms.add_argument("--both", action="store_true", help="Compare both LMs on one acoustic decode")
     args = parser.parse_args()
     base = args.base.resolve()
-    if args.action != "evaluate" and (args.split or args.fourgram):
-        parser.error("--split and --fourgram are for evaluate only")
+    if args.action != "evaluate" and (args.split or args.fourgram or args.both):
+        parser.error("--split, --fourgram and --both are for evaluate only")
     if args.system and args.action not in ("graph", "evaluate"):
         parser.error("--system is for graph or evaluate only")
     if args.action == "coverage":
@@ -408,7 +415,15 @@ def main():
     elif args.action == "evaluate":
         if not args.system or not args.split:
             parser.error("Specify --system and --split to evaluate")
-        evaluate(base, args.variant, args.system, args.split, args.nj, fourgram=args.fourgram)
+        evaluate(
+            base,
+            args.variant,
+            args.system,
+            args.split,
+            args.nj,
+            fourgram=args.fourgram,
+            both=args.both,
+        )
     else:
         decode(base, args.variant, args.nj)
 

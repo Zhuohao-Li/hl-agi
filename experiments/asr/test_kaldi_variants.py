@@ -245,6 +245,29 @@ def test_evaluate_requires_explicit_allowed_split_and_parent(tmp_path, monkeypat
     ]
 
 
+def test_compare_lms_with_one_shared_acoustic_search(tmp_path, monkeypatch):
+    calls = []
+    root = tmp_path / "english"
+
+    def transfer(*args, fourgram):
+        calls.append(("transfer", fourgram))
+        return root
+
+    monkeypatch.setattr(variants, "transfer", transfer)
+    monkeypatch.setattr(variants, "direct", lambda *a: calls.append(("decode", a[0])))
+    monkeypatch.setattr(
+        variants, "paired", lambda *a, fourgram: calls.append(("compare", a[1], fourgram))
+    )
+    variants.evaluate(tmp_path, "expand", "deep", "validation", 4, both=True)
+    assert calls == [
+        ("transfer", False),
+        ("transfer", True),
+        ("decode", root),
+        ("compare", root, False),
+        ("compare", root, True),
+    ]
+
+
 def test_deep_rebuild_is_private_and_only_reuses_expanded_language_inputs(tmp_path, monkeypatch):
     trained = tmp_path / "deep/en"
     source = variants.workspace(tmp_path, "expand")
