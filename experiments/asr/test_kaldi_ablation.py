@@ -50,6 +50,17 @@ def test_same_confirmation_recordings_and_references(lang, expected):
                 "single": 366,
             },
         ),
+        (
+            "deep",
+            "en",
+            {
+                "full18": 375,
+                "full18_mix": 373,
+                "fourgram18": 280,
+                "fourgram18_mix": 300,
+                "single": 280,
+            },
+        ),
         ("wide", "zh", {"scaled": 349, "gate": 362, "fourgram": 302, "blend": 267}),
         ("corpus", "zh", {"scaled": 332, "gate": 323, "fourgram": 274, "blend": 248}),
     ],
