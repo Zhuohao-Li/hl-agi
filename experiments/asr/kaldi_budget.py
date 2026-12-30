@@ -30,7 +30,9 @@ SIDECARS = (
 )
 
 
-def files(root, method, *, vox=True, voxforge=None, news_index=None, runtime_only=False):
+def files(
+    root, method, *, vox=True, voxforge=None, news_index=None, runtime_only=False, companion=None
+):
     """Yield category, path, bytes once per physical file, failing on missing inputs."""
     if method not in METHODS:
         raise ValueError(f"Unknown recognizer: {method}")
@@ -74,6 +76,11 @@ def files(root, method, *, vox=True, voxforge=None, news_index=None, runtime_onl
                 )
             )
             parts["vox"] = [cache / name for name in kaldi_size.FILES]
+    if companion is not None:
+        if method != "charlm" or Path(companion).resolve() == root:
+            raise ValueError("A Mandarin blend needs two different charlm models")
+        # Deduplicate the common language model and any linked graph files below.
+        parts["companion"] = [p for _, p, _ in files(companion, method, runtime_only=runtime_only)]
     seen = set()
     for category, paths in parts.items():
         for path in paths:
@@ -102,6 +109,7 @@ def main():
     parser.add_argument("--voxforge", type=Path, help="Override the VoxForge package directory")
     parser.add_argument("--news-index", type=Path, help="Override the compiled news NPZ file")
     parser.add_argument("--runtime-only", action="store_true")
+    parser.add_argument("--companion", type=Path, help="Second Mandarin model for charlm fusion")
     parser.add_argument("--list", action="store_true", help="Show the deduplicated file list")
     args = vars(parser.parse_args())
     detail = args.pop("list")
@@ -110,7 +118,7 @@ def main():
             for category, path, size in files(**args):
                 print(category, size, path)
         counts = payload(**args)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         parser.error(f"Cannot measure deployment file: {exc}")
     total = sum(counts.values())
     print(args["method"], counts, total, "bytes", f"{total / 2**20:.2f} MiB")

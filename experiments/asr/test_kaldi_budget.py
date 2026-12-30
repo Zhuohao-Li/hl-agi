@@ -42,6 +42,13 @@ def test_charlm_reuses_one_graph_and_replaces_the_old_lm(tmp_path, monkeypatch):
         "dense": 4,
         "charlm": 12,
     }
+    companion = tmp_path / "tree"
+    recipe(companion, "direct")
+    (companion / "data/lang_dense").symlink_to(tmp_path / "data/lang_dense")
+    counts = budget.payload(tmp_path, "charlm", companion=companion)
+    assert counts["companion"] == 13
+    with pytest.raises(ValueError, match="two different"):
+        budget.payload(tmp_path, "charlm", companion=tmp_path)
 
 
 def test_gate_and_news_share_two_pass_graph(tmp_path):
