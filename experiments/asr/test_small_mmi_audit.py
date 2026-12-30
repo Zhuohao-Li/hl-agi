@@ -37,7 +37,28 @@ def run(tmp_path):
             )
     for step in range(4):
         write(mmi / f"log/update.{step}.log", f"Written model to exp/mmi/{step + 1}.mdl\n")
+    (mmi / "4.mdl").touch()
+    (mmi / "final.mdl").symlink_to("4.mdl")
     return tmp_path
+
+
+def test_eight_updates_require_all_logs_and_the_final_model(run):
+    mmi = run / "exp/mmi"
+    logs = mmi / "log"
+    for step in range(4, 8):
+        for j in (1, 2):
+            (logs / f"acc.{step}.{j}.log").write_bytes((logs / f"acc.0.{j}.log").read_bytes())
+        (logs / f"update.{step}.log").write_text(
+            (logs / "update.0.log").read_text().replace("1.mdl", f"{step + 1}.mdl")
+        )
+    (mmi / "8.mdl").touch()
+    with pytest.raises(ValueError, match="Final model"):
+        audit(run, updates=8)
+    (mmi / "final.mdl").unlink()
+    (mmi / "final.mdl").symlink_to("8.mdl")
+    assert audit(run, updates=8)["updates"] == 8
+    with pytest.raises(ValueError, match="update count"):
+        audit(run)
 
 
 def test_counts_each_aligned_clip_once_and_reports_explicit_failures(run):

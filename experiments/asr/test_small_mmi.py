@@ -22,6 +22,9 @@ def test_narrow_search_retains_updates_and_isolation():
     mandarin = mmi.recipe(original, "zh")
     assert "--beam 7 --lattice-beam 3 --max-active 950" in mandarin
     assert "--boost 0.05 --num-iters 4" in mandarin
+    assert mmi.recipe(original, updates=8) == narrow.replace("--num-iters 4", "--num-iters 8")
+    with pytest.raises(ValueError, match="updates"):
+        mmi.recipe(original, updates=0)
 
 
 def test_preflight_checks_each_utterance_and_frame(tmp_path, monkeypatch):

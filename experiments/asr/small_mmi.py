@@ -136,26 +136,28 @@ def prepare(base, work, lang="en"):
         raise ValueError("Mismatched filtered training partition")
 
 
-def recipe(text, lang="en"):
-    """Limit denominator search expense, keeping all four EBW updates."""
+def recipe(text, lang="en", *, updates=4):
+    """Keep denominator search fixed when comparing four and eight EBW updates."""
     old = "--beam 10 --lattice-beam 5 --max-active 2500"
-    if text.count(old) != 1:
+    steps = "--boost 0.05 --num-iters 4"
+    if updates not in (4, 8):
+        raise ValueError("Expected four or eight MMI updates")
+    if text.count(old) != 1 or text.count(steps) != 1:
         raise ValueError("Unexpected MMI recipe")
     opts = (
         "--beam 7 --lattice-beam 3 --max-active 950"
         if lang == "zh"
         else "--beam 8 --lattice-beam 4 --max-active 1250"
     )
-    return text.replace(old, opts)
+    return text.replace(old, opts).replace(steps, f"--boost 0.05 --num-iters {updates}")
 
 
-def fit(base, work, jobs, lang="en"):
+def fit(base, work, jobs, lang="en", *, updates=4):
     if not 1 <= jobs <= 9:
         raise ValueError("Use 1–9 parallel jobs")
+    script = recipe(SCRIPT.read_text(), lang, updates=updates)
     prepare(base, work, lang)
-    subprocess.run(
-        ["bash", "-c", recipe(SCRIPT.read_text(), lang), SCRIPT, str(jobs)], cwd=work, check=True
-    )
+    subprocess.run(["bash", "-c", script, SCRIPT, str(jobs)], cwd=work, check=True)
 
 
 def _preserve_header(original, model):
@@ -251,15 +253,19 @@ def packed(work, original_sat, lang="en"):
 
 
 def main():
+    from .small_mmi_audit import audit
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="Fresh training directory, e.g. runs/hl-mmi/en")
     parser.add_argument("--lang", choices=("en", "zh"), default="en")
     parser.add_argument("--jobs", type=int, default=9, help="Maximum parallel recipe jobs")
+    parser.add_argument("--updates", type=int, choices=(4, 8), default=4)
     parser.add_argument("--export-only", action="store_true", help="Use a completed training run")
     args = parser.parse_args()
     work = args.work.resolve()
     if not args.export_only:
-        fit(kaldi_setup.BASE, work, args.jobs, args.lang)
+        fit(kaldi_setup.BASE, work, args.jobs, args.lang, updates=args.updates)
+    print("MMI training coverage", audit(work, updates=args.updates), flush=True)
     data = export(kaldi_setup.BASE, work, args.lang)
     print(work / f"{args.lang}.sat", len(data), "bytes")
 

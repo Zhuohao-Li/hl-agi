@@ -12,8 +12,6 @@ import json
 import re
 from pathlib import Path
 
-UPDATES = 4
-
 
 def _keys(path):
     rows = [row.split()[0] for row in path.read_text().splitlines()]
@@ -60,8 +58,10 @@ def _accumulator(path, count, failures, frames):
     _expect(text, path, r"Done adding (\d+) posteriors;\s+(\d+) with errors\.", count, 0)
 
 
-def audit(work):
+def audit(work, *, updates=4):
     """Cross-check individual denominator IDs and per-job counts for all updates."""
+    if updates not in (4, 8):
+        raise ValueError("Expected four or eight MMI updates")
     work = Path(work)
     mmi = work / "exp/mmi"
     train, logs = mmi / "train", mmi / "log"
@@ -80,13 +80,15 @@ def audit(work):
         omitted, n = _denominator(mmi / f"den/log/decode_den.{j}.log", shard)
         failed.extend(omitted)
         frames += n
-        for step in range(UPDATES):
+        for step in range(updates):
             _accumulator(logs / f"acc.{step}.{j}.log", len(shard) - len(omitted), len(omitted), n)
     if remaining:
         raise ValueError("Incomplete MMI shards")
-    if len(list(logs.glob("update.*.log"))) != UPDATES:
+    if len(list(logs.glob("update.*.log"))) != updates:
         raise ValueError("Unexpected MMI update count")
-    for step in range(UPDATES):
+    if not (mmi / "final.mdl").samefile(mmi / f"{updates}.mdl"):
+        raise ValueError("Final model does not match the last MMI update")
+    for step in range(updates):
         path = logs / f"update.{step}.log"
         if re.findall(r"Written model to exp/mmi/(\d+)\.mdl", _log(path)) != [str(step + 1)]:
             raise ValueError(f"Unexpected output model in {path}")
@@ -96,11 +98,12 @@ def audit(work):
         "used": len(keys) - len(failed),
         "frames": frames,
         "failed": sorted(failed),
-        "updates": UPDATES,
+        "updates": updates,
     }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path)
-    print(json.dumps(audit(parser.parse_args().work), indent=2))
+    parser.add_argument("--updates", type=int, choices=(4, 8), default=4)
+    print(json.dumps(audit(**vars(parser.parse_args())), indent=2))
