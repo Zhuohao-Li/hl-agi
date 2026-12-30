@@ -5,11 +5,26 @@ import shlex
 import shutil
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from experiments.asr import kaldi_fusion
 from experiments.asr.kaldi_fusion import _ordered_index, _remap, mix, predict, session
+
+
+def test_scaled_input_checks_each_output_key_and_strips_bookkeeping(tmp_path, monkeypatch):
+    inputs = [("scp:one", {b"a", b"b"})]
+    result = SimpleNamespace(stdout=b"a 0 1 2\nb 2\n")
+    monkeypatch.setattr(kaldi_fusion, "_run", lambda *args, **kwargs: result)
+    args = (tmp_path, tmp_path, inputs, [1], {0: "", 1: "", 2: "<unk>"})
+    assert kaldi_fusion._decode_scaled(*args) == {"a": ["<unk>"], "b": ["<unk>"]}
+    result.stdout = b"a 2\na 2\n"
+    with pytest.raises(ValueError, match="duplicate"):
+        kaldi_fusion._decode_scaled(*args)
+    result.stdout = b"a 2\n"
+    with pytest.raises(ValueError, match="Incomplete"):
+        kaldi_fusion._decode_scaled(*args)
 
 
 def test_relabel_arcs_only():

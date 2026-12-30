@@ -1,7 +1,9 @@
 """Tiny synthetic texts and fake Kaldi programs. No corpus access."""
 
 import gzip
+import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -128,3 +130,50 @@ def test_select_actual_pass_and_validate_keys(tmp_path, monkeypatch):
     mapping["c"] = False
     with pytest.raises(ValueError, match="utterance map"):
         lm.predict(tmp_path, "demo")
+
+
+def test_blend_aligns_independent_passes_and_shares_checked_model(compiled, monkeypatch):
+    primary, cache = compiled
+    second = primary / "second"
+    for folder in ("data", "exp"):
+        shutil.copytree(primary / folder, second / folder)
+    for root in (primary, second):
+        for suffix in ("", ".si"):
+            shards = root / f"exp/sat/decode_direct_demo{suffix}"
+            shards.mkdir()
+            (shards / "num_jobs").write_text("1")
+            (shards / "lat.1.gz").write_bytes(gzip.compress(b"AB"))
+    active = {primary: {"a": True, "b": False}, second: {"a": False, "b": True}}
+    monkeypatch.setattr(lm.kaldi_gate, "by_utterance", lambda root, split: active[root])
+    original = lm.kaldi_fusion._run
+
+    def run(root, command, *args, **kwargs):
+        if command.startswith("lattice-scale"):
+            assert list(map(float, args[:2])) == [1 / 27, 1 / 1.5]
+            mode = "si" if args[2].endswith(".si.ark") else "sat"
+            Path(args[3].split(",")[-1]).write_text(f"b {mode}\na {mode}\n")
+        elif "lattice-combine" in command:
+            weights, log, left, right = args
+            assert list(map(float, weights.split(":"))) == [1 / 3, 2 / 3]
+            assert Path(left.removeprefix("scp:")).read_text() == "a si\nb sat\n"
+            assert Path(right.removeprefix("scp:")).read_text() == "a sat\nb si\n"
+            Path(log).write_text(
+                "Processed 2 utterances: with a total of 4 lattices across 2 different systems\n"
+                "Produced output for 2 utterances; 0 total missing lattices and 0 total lattices had errors\n"
+            )
+            return SimpleNamespace(stdout=b"b 1\na 2 3\n")
+        else:
+            return original(root, command, *args, **kwargs)
+
+    monkeypatch.setattr(lm.kaldi_fusion, "_run", run)
+    assert lm.blend(primary, second, "demo", cache) == {"a": ["甲", "乙"], "b": ["<unk>"]}
+    with monkeypatch.context() as patch:
+        patch.setattr(lm.mandarin_text, "SHA256", "other corpus")
+        with pytest.raises(ValueError, match="Mismatched"):
+            lm.blend(primary, second, "demo", cache)
+    active[second]["extra"] = False
+    with pytest.raises(ValueError, match="utterance map"):
+        lm.blend(primary, second, "demo", cache)
+    (second / lm.WORDS).write_text("乙 2\n")
+    with pytest.raises(ValueError, match="different vocabularies"):
+        lm.blend(primary, second, "demo", cache)

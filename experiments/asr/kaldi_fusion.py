@@ -122,6 +122,46 @@ def fourgram_sources(root):
     return {Source(root, "fourgram", 18): 2, Source(root, "vox"): 1, Source(root, "adapt"): 1}
 
 
+def _decode_scaled(root, work, inputs, weights, words):
+    """Blend scaled, sorted SCPs with shared word IDs and verify every contribution."""
+    if not inputs or len(inputs) != len(weights):
+        raise ValueError("Expected one weight per lattice system")
+    keys = inputs[0][1]
+    if any(other != keys for _, other in inputs):
+        raise ValueError("Lattice systems contain different utterance IDs")
+    if len(inputs) == 1:
+        command = 'lattice-mbr-decode "$1" ark,t:-'
+        result = _run(root, command, inputs[0][0], stdout=subprocess.PIPE)
+    else:
+        # Isolate combine's diagnostics from the concurrent MBR process. Keep
+        # the log on disk and relay it even when the pipeline itself fails.
+        command = (
+            "weights=$1; log=$2; shift 2; "
+            'lattice-combine --lat-weights="$weights" "$@" ark:- 2>"$log" | '
+            "lattice-mbr-decode ark:- ark,t:-"
+        )
+        ratios = ":".join(map(str, weights))
+        with NamedTemporaryFile("r", dir=work, errors="replace") as log:
+            args = [ratios, log.name, *(path for path, _ in inputs)]
+            try:
+                result = _run(root, command, *args, stdout=subprocess.PIPE)
+            finally:
+                shutil.copyfileobj(log, sys.stderr)
+            log.seek(0)
+            _check_combination(log, len(keys), len(inputs))
+    remaining = keys.copy()
+    output = {}
+    for line in result.stdout.splitlines():
+        key, *ids = line.split()
+        if key not in remaining:
+            raise ValueError(f"Unexpected or duplicate MBR output key {key!r}")
+        remaining.remove(key)
+        output[key.decode()] = [word for i in ids if (word := words[int(i)])]
+    if remaining:
+        raise ValueError("Incomplete MBR output")
+    return output
+
+
 class _Session:
     def __init__(self, root, split, work):
         self.root = root
@@ -178,41 +218,8 @@ class _Session:
     def _combine(self, sources, penalty):
         active = [(name, w) for name, w in sources if w]
         inputs = [self._prepare(name, penalty) for name, _ in active]
-        keys = inputs[0][1]
-        if any(other != keys for _, other in inputs):
-            raise ValueError("Lattice systems contain different utterance IDs")
-        if len(inputs) == 1:
-            command = 'lattice-mbr-decode "$1" ark,t:-'
-            result = _run(self.root, command, inputs[0][0], stdout=subprocess.PIPE)
-        else:
-            # Isolate combine's diagnostics from the concurrent MBR process. Keep
-            # the log on disk and relay it even when the pipeline itself fails.
-            command = (
-                "weights=$1; log=$2; shift 2; "
-                'lattice-combine --lat-weights="$weights" "$@" ark:- 2>"$log" | '
-                "lattice-mbr-decode ark:- ark,t:-"
-            )
-            weights = ":".join(str(w) for _, w in active)
-            with NamedTemporaryFile("r", dir=self.work, errors="replace") as log:
-                args = [weights, log.name, *(path for path, _ in inputs)]
-                try:
-                    result = _run(self.root, command, *args, stdout=subprocess.PIPE)
-                finally:
-                    shutil.copyfileobj(log, sys.stderr)
-                log.seek(0)
-                _check_combination(log, len(keys), len(inputs))
         words = {i: w for w, i in self.vocabulary.items()}
-        remaining = keys.copy()
-        output = {}
-        for line in result.stdout.splitlines():
-            key, *ids = line.split()
-            if key not in remaining:
-                raise ValueError(f"Unexpected or duplicate MBR output key {key!r}")
-            remaining.remove(key)
-            output[key.decode()] = [words[int(i)] for i in ids if int(i)]
-        if remaining:
-            raise ValueError("Incomplete MBR output")
-        return output
+        return _decode_scaled(self.root, self.work, inputs, [w for _, w in active], words)
 
     def predict(self, *, large=False, adapted=False):
         sat = "large_direct" if large else "books"

@@ -289,6 +289,50 @@ def predict(root, split, cache=DIRECTORY):
     return result
 
 
+def _gated_index(root, split, work, cache):
+    """Select each recording's scaled lattice before combining acoustic fits."""
+    work.mkdir()
+    active = {k.encode(): v for k, v in kaldi_gate.by_utterance(root, split).items()}
+    output = work / "gated.scp"
+    with output.open("wb") as selected:
+        for applied in set(active.values()):
+            name = f"decode_direct_{split}" + ("" if applied else ".si")
+            directory = root / "exp/sat" / name
+            archive = rescore(root, directory, work / f"{name}.ark", cache)
+            index = work / f"{name}.scp"
+            kaldi_fusion._run(
+                root,
+                'lattice-scale --acoustic-scale="$1" --lm-scale="$2" "$3" "$4"',
+                str(1 / (18 * 1.5)),
+                str(1 / 1.5),
+                f"ark:{archive}",
+                f"ark,scp:{work}/{name}.scaled.ark,{index}",
+            )
+            if kaldi_fusion._ordered_index(index) != active.keys():
+                raise ValueError("Lattices do not match the utterance map")
+            with index.open("rb") as source:
+                for line in source:
+                    if active[line.split(maxsplit=1)[0]] == applied:
+                        selected.write(line)
+    return f"scp:{output}", kaldi_fusion._ordered_index(output)
+
+
+def blend(primary, secondary, split, cache=DIRECTORY):
+    """Combine two Mandarin direct graphs with 2:1 posterior weights and one MBR decode."""
+    primary, secondary = Path(primary).resolve(), Path(secondary).resolve()
+    if (primary / WORDS).read_bytes() != (secondary / WORDS).read_bytes():
+        raise ValueError("Acoustic fits have different vocabularies")
+    words = kaldi_score._words(primary / WORDS)
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        # Preserve the development lattice order, including tie breaking.
+        inputs = [
+            _gated_index(secondary, split, work / "secondary", cache),
+            _gated_index(primary, split, work / "primary", cache),
+        ]
+        return kaldi_fusion._decode_scaled(primary, work, inputs, (1 / 3, 2 / 3), words)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
