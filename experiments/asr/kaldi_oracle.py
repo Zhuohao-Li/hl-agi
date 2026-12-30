@@ -111,14 +111,7 @@ def compact(base, work):
     model = base.resolve() / small_eval.PRIMARY["en"]
     models = {"primary": model}
     jobs = stamp["nj"]
-    inputs = small_eval._inputs(models, data, jobs)
-    outputs = small_eval._outputs(work, models, split, jobs)
-    if (
-        inputs["files"] != stamp["files"]
-        or outputs != stamp["results"]
-        or small_eval._bases(models, False) != stamp.get("basis", {})
-    ):
-        raise ValueError("Changed model, features or lattices")
+    small_eval.verify_search(models, data, "en", split, work, jobs)
     with TemporaryDirectory() as tmp:
         scratch = Path(tmp)
         root = scratch / small_eval.PRIMARY["en"]

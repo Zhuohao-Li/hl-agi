@@ -1,4 +1,5 @@
 import csv
+import json
 import shutil
 import sys
 
@@ -80,13 +81,18 @@ def setup(tmp_path, lang, monkeypatch):
         models.append(base / "tree/zh")
     for model in models:
         sat = model / "exp/sat"
-        (sat / "graph_direct").mkdir(parents=True)
+        (sat / "graph_direct/phones").mkdir(parents=True)
         for name in (
             *bench.kaldi_size.SAT_FILES,
             "graph_direct/HCLG.fst",
             "graph_direct/words.txt",
+            "graph_direct/phones/silence.csl",
         ):
             (sat / name).write_text(name)
+        old = model / ("data/lang_books" if lang == "en" else "data/lang_dense")
+        old.mkdir(parents=True)
+        (old / "words.txt").write_text("graph_direct/words.txt")
+        (old / "G.fst").write_text("first-pass LM")
         for name in ("utils", "steps", "path.sh"):
             (model / name).touch()
 
@@ -114,8 +120,7 @@ def test_calibration_replays_only_checked_anonymous_practice_lattices(tmp_path, 
     shutil.copytree(bench.BASE / "en/data/confirm", data)
     monkeypatch.setitem(kaldi_clean_dev.SPLITS, "practice", (1, 1))
     model = base / bench.PRIMARY[lang]
-    for name in ("lang_books", "lang_fourgram"):
-        (model / "data" / name).mkdir(parents=True)
+    (model / "data/lang_fourgram").mkdir()
 
     def search(root, fit, graph, split, *, sat, nj):
         assert split == "practice"
@@ -154,8 +159,7 @@ def test_english_new_language_table_can_reuse_only_matching_search(tmp_path, mon
     restored = tmp_path / "final/kaldi"
     shutil.copytree(base, restored)
     model = restored / bench.PRIMARY[lang]
-    for name in ("lang_books", "lang_fourgram"):
-        (model / "data" / name).mkdir(parents=True)
+    (model / "data/lang_fourgram").mkdir()
 
     def gated(root, split):
         assert split == "confirm"
@@ -172,6 +176,8 @@ def test_english_new_language_table_can_reuse_only_matching_search(tmp_path, mon
     assert score() == {"a": ["word"]}
     for path in (
         model / "exp/sat/graph_direct/HCLG.fst",
+        model / "exp/sat/graph_direct/phones/silence.csl",
+        model / "data/lang_books/G.fst",
         model / "exp/sat/final.mdl",
         bench.BASE / "en/data/confirm/x.ark",
         work / "primary/exp/sat/decode_direct_confirm.si/lat.1.gz",
@@ -186,11 +192,38 @@ def test_english_new_language_table_can_reuse_only_matching_search(tmp_path, mon
         bench.recognize(base, lang, split, work, nj=1, stage="decode")
 
 
+def test_older_search_requires_a_known_graph_and_original_source_hashes(tmp_path, monkeypatch):
+    base, lang, split, work = setup(tmp_path, "en", monkeypatch)
+    bench.recognize(base, lang, split, work, nj=1, stage="decode")
+    stamp = work / "decode.json"
+    record = json.loads(stamp.read_text())
+    files = record["files"]
+    grammar = files.pop("primary/G.fst")
+    silence = files.pop("primary/graph_direct/phones/silence.csl")
+    stamp.write_text(json.dumps(record))
+    model = base / bench.PRIMARY[lang]
+    data = bench.BASE / "en/data/confirm"
+
+    def verify():
+        bench.verify_search({"primary": model}, data, lang, split, work, 1)
+
+    with pytest.raises(ValueError, match="Changed"):
+        verify()
+    graph = files["primary/graph_direct/HCLG.fst"]
+    monkeypatch.setitem(bench._V5_INPUTS, graph, (grammar, silence))
+    verify()
+    (model / "data/lang_books/G.fst").write_text("changed")
+    with pytest.raises(ValueError, match="Changed"):
+        verify()
+    (model / "data/lang_books/words.txt").write_text("changed")
+    with pytest.raises(ValueError, match="vocabulary"):
+        verify()
+    assert json.loads(stamp.read_text()) == record
+
+
 @pytest.mark.parametrize("blend", [False, True])
 def test_mandarin_uses_private_character_model(tmp_path, monkeypatch, blend):
     base, lang, split, work = setup(tmp_path, "zh", monkeypatch)
-    for name in ("context/zh", "tree/zh"):
-        (base / name / "data/lang_dense").mkdir(parents=True)
     method = "blend" if blend else "predict"
     monkeypatch.setattr(bench.kaldi_charlm, method, lambda *args: args)
     *roots, name, cache = bench.recognize(base, lang, split, work, nj=1, blend=blend)

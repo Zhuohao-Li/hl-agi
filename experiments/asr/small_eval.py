@@ -38,13 +38,39 @@ SPLITS = ("validation", "confirm", "official")
 PRIMARY = {"en": "variants/en/deep/expand", "zh": "context/zh"}
 CONFIRM = {"en": ("deep", "single"), "zh": ("context", "blend")}
 
+# Earlier search records bound HCLG but omitted its grammar and silence IDs.
+# Recover these hashes only for the three graphs in the verified V5 archive.
+_ZH_INPUTS = (
+    "3917ed0ffa23dd81aab63d6175f86d2e00f3d1c3f266074e8c1994840d7c08ef",
+    "fa186b3f41f78c3c3ea46b78beedee11e22bf75b9ba6dd8bdda19b74fd238e12",
+)
+_V5_INPUTS = {
+    "c8c3d2ce11928a0f56bcefb87d1533974475dd967c6e9ea574adcf4bc2c67503": (
+        "ab332f5da5818d9e8ed1652229410c25cee17aa630a6b2b4aba4b634e443dcd7",
+        "8d99bf63ef15987b60950cfd42d9484d3a4b16e679cd355ac98b439bb8f16147",
+    ),
+    "f09492ae517f9fe986e462a2f9f5b350b67b10f115b3b9b72e65181a61f8851d": _ZH_INPUTS,
+    "2619df1d0ac7dd909f45aa4885e212dce72ecb3dc3730a3c7aebb6191d49ef05": _ZH_INPUTS,
+}
+
+
+def _read_search(work):
+    record = json.loads((work / "decode.json").read_text())
+    files = record["files"]
+    for role in ("primary", "secondary"):
+        old = _V5_INPUTS.get(files.get(f"{role}/graph_direct/HCLG.fst"))
+        grammar, silence = f"{role}/G.fst", f"{role}/graph_direct/phones/silence.csl"
+        if old and grammar not in files and silence not in files:
+            files[grammar], files[silence] = old
+    return record
+
 
 def _digest(path):
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
 
 
-def _inputs(models, data, nj):
+def _inputs(models, data, nj, lang):
     """Bind every acoustic search to the actual graph, SAT parameters and feature bytes."""
     paths = {
         name: data / name for name in ("wav.scp", "utt2spk", "spk2utt", "feats.scp", "cmvn.scp")
@@ -58,6 +84,13 @@ def _inputs(models, data, nj):
     for role, model in models.items():
         for name in (*kaldi_size.SAT_FILES, "graph_direct/HCLG.fst", "graph_direct/words.txt"):
             paths[f"{role}/{name}"] = model / "exp/sat" / name
+        graph = model / "exp/sat/graph_direct"
+        old = model / ("data/lang_books" if lang == "en" else kaldi_charlm.OLD)
+        # This is the LM subtracted from the search. The replacement LM can change.
+        paths[f"{role}/G.fst"] = old / "G.fst"
+        paths[f"{role}/graph_direct/phones/silence.csl"] = graph / "phones/silence.csl"
+        if (old / "words.txt").read_bytes() != (graph / "words.txt").read_bytes():
+            raise ValueError("First-pass grammar and graph vocabulary differ")
     return {"nj": nj, "files": {key: _digest(path) for key, path in paths.items()}}
 
 
@@ -160,7 +193,7 @@ def _session_data(model, source, lang, work, *, reuse):
 
 def _reuse_first_pass(previous, work, role, record):
     """Permit a new adaptation pass only over matching, intact first-pass lattices."""
-    old = json.loads((previous / "decode.json").read_text())
+    old = _read_search(previous)
     if any(old.get(k) != record.get(k) for k in ("lang", "split", "nj", "protocol")):
         raise ValueError("Incompatible first pass")
     for key, digest in record["files"].items():
@@ -206,7 +239,7 @@ def recognize(
 
 
 def _record(models, data, lang, split, nj, sessions):
-    record = {"lang": lang, "split": split, **_inputs(models, data, nj)}
+    record = {"lang": lang, "split": split, **_inputs(models, data, nj, lang)}
     if sessions:
         record["protocol"] = "offline-speaker"
     if bases := _bases(models, sessions):
@@ -218,7 +251,7 @@ def verify_search(models, data, lang, split, work, nj, *, sessions=False):
     """Check the same inputs, adaptation and both passes for scoring and calibration."""
     record = _record(models, data, lang, split, nj, sessions)
     record["results"] = _outputs(work, models, split, nj)
-    if json.loads((work / "decode.json").read_text()) != record:
+    if _read_search(work) != record:
         raise ValueError("Changed models, features or lattices. Rerun the acoustic decode")
 
 
@@ -242,7 +275,7 @@ def _search(base, data, lang, split, work, nj, stage, blend=False, sessions=Fals
                 options["first_pass"] = True
             kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=nj, **options)
         if (
-            _inputs(models, data, nj)["files"] != record["files"]
+            _inputs(models, data, nj, lang)["files"] != record["files"]
             or _bases(models, sessions) != bases
         ):
             raise ValueError("Model or features changed during decode")
