@@ -1,7 +1,9 @@
 """The packed four-gram is rebuilt from its bytes and the shared word IDs."""
 
+import bz2
 import struct
 import subprocess
+import zlib
 from io import BytesIO
 from pathlib import Path
 
@@ -50,12 +52,14 @@ def test_delta_resets_empty_contexts_and_extended_counts():
     np.testing.assert_allclose(scores, probs, rtol=0, atol=0.125)
 
 
-def test_restore_with_only_packed_lm_and_graph_word_table(tmp_path):
+@pytest.mark.parametrize("coverage", [False, True])
+def test_restore_with_only_packed_lm_and_graph_word_table(tmp_path, coverage):
     source = table(tmp_path)
     packed, work = tmp_path / "packed", tmp_path / "work"
-    size = lm.pack(source, packed, 1000).stat().st_size
+    size = lm.pack(source, packed, 1000, coverage=coverage).stat().st_size
     assert size < 1000
-    assert lm.pack(source, packed, size).stat().st_size == size
+    assert (packed / "english.lm").read_bytes()[:4] == (b"EN4B" if coverage else b"EN4A")
+    assert lm.pack(source, packed, size, coverage=coverage).stat().st_size == size
     source.rename(tmp_path / "not-available")
     books = work / "data/lang_books"
     books.mkdir(parents=True)
@@ -73,26 +77,32 @@ def test_restore_with_only_packed_lm_and_graph_word_table(tmp_path):
     assert probs.tolist() == [-0.75]
 
 
-def test_reject_incompatible_graph_or_tiny_budget(tmp_path):
+@pytest.mark.parametrize("coverage", [False, True])
+def test_reject_incompatible_graph_or_tiny_budget(tmp_path, coverage):
     source = table(tmp_path)
     packed = tmp_path / "packed"
     with pytest.raises(ValueError, match="budget"):
-        lm.pack(source, packed, 1)
-    lm.pack(source, packed)
+        lm.pack(source, packed, 1, coverage=coverage)
+    path = lm.pack(source, packed, coverage=coverage)
     books = tmp_path / "data/lang_books"
     books.mkdir(parents=True)
     (books / "words.txt").write_text(WORDS.replace("cat", "dog"))
     with pytest.raises(ValueError, match="word IDs"):
         lm.unpack(packed, tmp_path, None)
+    (books / "words.txt").write_text(WORDS)
+    path.write_bytes(b"EN4?" + path.read_bytes()[4:])
+    with pytest.raises(ValueError, match="version"):
+        lm.unpack(packed, tmp_path, None)
 
 
-def test_native_lattice_final_cost_uses_fourgram(tmp_path):
+@pytest.mark.parametrize("coverage", [False, True])
+def test_native_lattice_final_cost_uses_fourgram(tmp_path, coverage):
     decoder = (
         Path(__file__).resolve().parents[2] / ".cache/kaldi/env/bin/lattice-lmrescore-const-arpa"
     )
     if not decoder.is_file():
         pytest.skip("Local Kaldi not installed")
-    lm.pack(table(tmp_path), tmp_path / "packed")
+    lm.pack(table(tmp_path), tmp_path / "packed", coverage=coverage)
     books = tmp_path / "data/lang_books"
     books.mkdir(parents=True)
     (books / "words.txt").write_text(WORDS)
@@ -125,12 +135,24 @@ def test_lookup_uses_shorter_order_backoff_for_missing_phrases():
     assert fallback.tolist() == [-9.0, -4.0, -8.0, -8.0, -3.0, -8.5]
 
 
-def test_exact_and_pruned(tmp_path):
+def test_coverage_prior_uses_followers_and_backoff_only_on_active_histories():
+    # Equal estimated visits for 2 followers with backoff 1/4, or 4 with 1/2.
+    states = np.array([0, 0, 2, 0, 0, 4, 0, 0, 0], "i4")
+    address = np.array([0, 3, 6, -1], "i4")
+    bow = np.log(np.array([0.25, 0.5, 1, 1], "f4"))
+    freq = np.array([-5, -5, -5, -5], "f4")
+    change = lm._visit_adjustment(states, address, bow, freq, weight=0.5)
+    np.testing.assert_allclose(change[:2], (np.log(8) + 5) / 2)
+    np.testing.assert_array_equal(change[2:], [0, 0])
+
+
+@pytest.mark.parametrize("coverage", [False, True])
+def test_exact_and_pruned(tmp_path, coverage):
     model = lm._read(table(tmp_path) / "data/lang_fourgram/G.carpa")
     for limit, pruned in [(1000, False), (6, True)]:
-        data = lm._encode_lm(*model, limit)
+        data = lm._encode_lm(*model, limit, coverage=coverage)
         path = tmp_path / f"test-{limit}.carpa"
-        lm._write(BytesIO(data), path)
+        lm._write(BytesIO(data), path, bz2.decompress if coverage else zlib.decompress)
         _, states, address = lm._read(path)
         _, ids, prob, nxt = lm._children(states, address[[2, 4]])
         if not pruned:

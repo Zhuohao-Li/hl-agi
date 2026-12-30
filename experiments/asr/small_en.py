@@ -10,6 +10,7 @@ Binary layout follows Kaldi src/lm/const-arpa-lm.{h,cc} (new little-endian
 format, 16-bit vocabulary IDs, no pointer overflow for these models).
 """
 
+import bz2
 import hashlib
 import struct
 import zlib
@@ -77,7 +78,7 @@ def _children(states, address):
     return owner, words, prob, child
 
 
-def _encode(words, logp, count=None, backoff=None):
+def _encode(words, logp, count=None, backoff=None, *, blocksort=False):
     parts = []
     delta = np.diff(words, prepend=np.uint16(0))
     if count is not None:
@@ -88,7 +89,8 @@ def _encode(words, logp, count=None, backoff=None):
         parts.append((np.rint(-4 * backoff[count > 0]) + 16).clip(0, 255).astype("u1"))
     parts.extend([delta.astype("u1"), (delta >> 8).astype("u1")])
     parts.append(np.rint(-4 * logp).clip(0, 255).astype("u1"))
-    data = zlib.compress(b"".join(a.tobytes() for a in parts), 4)
+    raw = b"".join(a.tobytes() for a in parts)
+    data = bz2.compress(raw) if blocksort else zlib.compress(raw, 4)
     return struct.pack("<II", len(words), len(data)) + data
 
 
@@ -111,18 +113,32 @@ def _lookup(index, histories, owner, ids, low):
     return out
 
 
-def _encode_lm(info, states, address, limit):
+def _visit_adjustment(states, address, bow, freq, weight):
+    """Estimate how often a history appears, up to an order-specific constant.
+
+    Under absolute discounting, the mass held for shorter histories is roughly
+    discount * distinct followers / visits. Kaldi gives us the number of
+    followers and the log backoff multiplier. The latter is only a proxy for
+    that mass, so blend in the transition-based prior on a log scale.
+    """
+    n = np.where(address >= 0, states[address + 2], 0)
+    proxy = np.log(n.clip(min=1).astype("f4")) - bow
+    return np.where(n > 0, weight * (proxy - freq), 0)
+
+
+def _encode_lm(info, states, address, limit, *, coverage=False):
     bos, eos = _INFO.unpack(info)[1:4:2]
     uni = np.where(address >= 0, states[address], 0).view("f4")
     words = np.flatnonzero(address >= 0).astype("u2")
     address = address[words]
     freq = uni[words]
-    blob = info + struct.pack("<I", len(uni)) + _encode(words, freq)
+    blob = info + struct.pack("<I", len(uni)) + _encode(words, freq, blocksort=coverage)
     # Each sentence starts as often as it ends. Ignore the BOS sentinel.
     freq[words == bos] = uni[eos]
     indexes = []
     last = suffix = None
-    for order, fraction in enumerate((0.36, 0.33, 0.31), 2):
+    fractions = (0.34, 0.40, 0.26) if coverage else (0.36, 0.33, 0.31)
+    for order, fraction in enumerate(fractions, 2):
         owner, ids, prob, child = _children(states, address)
         if order == 2:
             # Estimate visits from the actual bigram transitions.
@@ -162,13 +178,18 @@ def _encode_lm(info, states, address, limit):
         del low
         np.maximum(score, 1e-5, out=score)
         np.log(score, out=score)
-        score *= 0.50
+        score *= 0.75 if coverage else 0.50
         score += joint
+        if coverage and order > 2:
+            # The product of transition probabilities gets less reliable as
+            # the history grows. Do not feed this adjustment back into joint.
+            weight = 0.5 if order == 3 else 0.75
+            score += _visit_adjustment(states, address, bow, freq, weight)[owner]
         score += 0.04 * (prob - uni[ids])
         if order > 2:
             score += 0.09 * prob
         if order < 4:
-            score += 0.6 * (child >= 0)
+            score += (0.9 if coverage else 0.6) * (child >= 0)
         k = min(len(ids), max(1, int(limit * fraction)))
         if not k:
             raise ValueError("No four-gram continuations")
@@ -185,7 +206,7 @@ def _encode_lm(info, states, address, limit):
         target = np.log(total.clip(min=0.001) / remain.clip(min=0.001)).astype("f4")
         bow += 0.68 * (np.clip(target, bow, np.maximum(bow, 0)) - bow)
         del total, remain, target, lower_prob
-        blob += _encode(rank[ids[keep]], prob[keep], count, bow)
+        blob += _encode(rank[ids[keep]], prob[keep], count, bow, blocksort=coverage)
         freq, address = joint[keep], child[keep]
 
         if order < 4:
@@ -207,15 +228,17 @@ def _encode_lm(info, states, address, limit):
     return blob
 
 
-def pack(root, output, budget=47_500_000):
-    """Save one pruned table within the byte budget. Never modify the source."""
+def pack(root, output, budget=47_500_000, *, coverage=False):
+    """Optionally account for the number of followers when selecting phrases."""
     folder = Path(root) / "data/lang_fourgram"
     digest = hashlib.sha256((folder / "words.txt").read_bytes()).digest()
     model = _read(folder / "G.carpa")
-    # Start near 27 million entries per 47.5 MB, then check actual bytes.
-    limit = budget * 54 // 95
+    # Estimate capacity for each codec, then check actual bytes. Block sorting
+    # buys more entries at the cost of slower offline packing and restoration.
+    version = b"EN4B" if coverage else b"EN4A"
+    limit = budget * 2845 // 4660 if coverage else budget * 54 // 95
     while limit > 0:
-        payload = b"EN4A" + digest + _encode_lm(*model, limit)
+        payload = version + digest + _encode_lm(*model, limit, coverage=coverage)
         if len(payload) <= budget:
             Path(output).mkdir(parents=True, exist_ok=True)
             path = Path(output) / _NAME
@@ -225,9 +248,9 @@ def pack(root, output, budget=47_500_000):
     raise ValueError("English language model budget too small")
 
 
-def _decode(f, previous):
+def _decode(f, previous, decompress=zlib.decompress):
     length, size = struct.unpack("<II", f.read(8))
-    raw = BytesIO(zlib.decompress(f.read(size)))
+    raw = BytesIO(decompress(f.read(size)))
     count = backoff = None
     if previous:
         count = np.frombuffer(raw.read(previous), "u1").astype("i4")
@@ -247,10 +270,10 @@ def _decode(f, previous):
     return words, -score.astype("f4") / 4, count, backoff
 
 
-def _write(f, path):
+def _write(f, path, decompress=zlib.decompress):
     info = f.read(_INFO.size)
     (size,) = struct.unpack("<I", f.read(4))
-    levels = [_decode(f, 0)]
+    levels = [_decode(f, 0, decompress)]
     words = levels[0][0]
     ranked = np.frombuffer(f.read(2 * len(words)), "<u2")
     if not np.array_equal(np.sort(ranked), words):
@@ -259,7 +282,7 @@ def _write(f, path):
     offsets = []
     total = 0
     for order in range(3):
-        level = _decode(f, len(levels[-1][0]))
+        level = _decode(f, len(levels[-1][0]), decompress)
         levels.append(level)
         count = level[2]
         widths = 2 * count + (3 * (count > 0) if order else 3)
@@ -302,10 +325,13 @@ def unpack(source, root, bin_dir):
     output = Path(root) / "data/lang_fourgram"
     output.mkdir(parents=True, exist_ok=True)
     with (Path(source) / _NAME).open("rb") as f, TemporaryDirectory(dir=output) as tmp:
-        if f.read(36) != b"EN4A" + digest:
+        version = f.read(4)
+        if version not in (b"EN4A", b"EN4B"):
+            raise ValueError("Unsupported English language model version")
+        if f.read(32) != digest:
             raise ValueError("English language model and word IDs do not match")
         path = Path(tmp) / "G.carpa"
-        _write(f, path)
+        _write(f, path, bz2.decompress if version == b"EN4B" else zlib.decompress)
         (output / "words.txt").hardlink_to(words.resolve())
         path.replace(output / path.name)
     return output

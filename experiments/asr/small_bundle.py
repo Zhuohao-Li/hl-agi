@@ -68,8 +68,10 @@ def build(output, english_bytes, *, adapted=True):
         for lang, codec in (("zh", small_zh), ("en", small_en)):
             root = BASE / small_run.ROOTS[lang]
             small_graph.pack(root, assets / f"{lang}_graph")
-            budget = english_bytes if lang == "en" else 15_000_000
-            codec.pack(root, assets / f"{lang}_lm", budget=budget)
+            if lang == "en":
+                codec.pack(root, assets / "en_lm", budget=english_bytes, coverage=True)
+            else:
+                codec.pack(root, assets / "zh_lm", budget=15_000_000)
         app = Path(tmp) / "model.pyz"
         counts = _write(app, assets)
         app.replace(output)
@@ -79,7 +81,7 @@ def build(output, english_bytes, *, adapted=True):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--english-bytes", type=int, default=47_500_000)
+    parser.add_argument("--english-bytes", type=int, default=46_600_000)
     parser.add_argument("--no-basis", action="store_true", help="Omit short-clip speaker bases")
     args = parser.parse_args()
     sizes = build(args.output, args.english_bytes, adapted=not args.no_basis)
