@@ -31,3 +31,18 @@ def test_reported_two_batch_effects():
         result = impact(rows, lang, "seed", "expanded_rule")
         assert result[:4] == totals
         assert result == impact(reversed(rows), lang, "seed", "expanded_rule")
+
+
+def test_grouped_results_resample_whole_speakers_across_partitions():
+    rows = [
+        {"sample": "blind", "speaker": "1", "clips": 2, "reference": 8, "full": 2, "final": 3},
+        {"sample": "new", "speaker": "1", "clips": 3, "reference": 12, "full": 3, "final": 0},
+        {"sample": "new", "speaker": "2", "clips": 5, "reference": 10, "full": 2, "final": 1},
+    ]
+    rows = [dict(row, lang="en") for row in rows]
+    result = impact(rows, "en", "full", "final", grouped=True)
+    assert result == (30, 7, 4, (2, 0, 0), 10, 10)
+    with pytest.raises(ValueError, match="Repeated"):
+        impact(rows + rows, "en", "full", "final", grouped=True)
+    with pytest.raises(ValueError, match="speaker summary"):
+        impact([dict(rows[0], clips=0)], "en", "full", "final", grouped=True)
