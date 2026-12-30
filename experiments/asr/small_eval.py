@@ -11,6 +11,7 @@ The decoder receives no references, corpus IDs, old lattices or original model f
 import argparse
 import csv
 import json
+from collections import Counter
 from contextlib import contextmanager
 from hashlib import file_digest
 from pathlib import Path
@@ -270,12 +271,17 @@ def _pair(rows, baseline, keys, field):
     return paired
 
 
-def score(lang, split, hyps):
+def score(lang, split, hyps, *, histogram=None):
     if split == "official":
         scores = kaldi_breakdown.score(BASE, lang, hyps)
         rows = list(kaldi_breakdown.summarize(scores))
         with (HERE / f"kaldi-official-{lang}.csv").open() as f:
-            return _pair(rows, list(csv.DictReader(f)), ("lang", "sample", "speaker"), "final")
+            paired = _pair(rows, list(csv.DictReader(f)), ("lang", "sample", "speaker"), "final")
+        if histogram is not None:
+            # Preserve enough information for exact matches and the unweighted
+            # mean utterance error rate without retaining any test text or IDs.
+            histogram.update((r["sample"], r["reference"], r["final"]) for r in scores)
+        return paired
 
     data = BASE / lang / "data" / split
     sample = {"confirm": kaldi_confirm, "validation": kaldi_validation}[split]
@@ -294,6 +300,41 @@ def score(lang, split, hyps):
         return _pair(rows, list(csv.DictReader(f)), ("lang", "split", "id"), field)
 
 
+def _distribution(histogram, lang, sessions):
+    protocol = "offline-speaker" if sessions else "isolated"
+    rows = []
+    for (sample, n, errors), count in sorted(histogram.items()):
+        if n < 1 or errors < 0 or count < 1:
+            raise ValueError("Invalid utterance counts")
+        rows.append(
+            {
+                "lang": lang,
+                "protocol": protocol,
+                "sample": sample,
+                "reference": n,
+                "errors": errors,
+                "clips": count,
+            }
+        )
+    total = histogram.total()
+    if not total:
+        raise ValueError("No scored recordings")
+    exact = sum(c for (_, _, e), c in histogram.items() if not e)
+    mean = sum(c * e / n for (_, n, e), c in histogram.items()) / total
+    return rows, exact, mean
+
+
+def _write_csv(path, rows):
+    path.parent.mkdir(exist_ok=True, parents=True)
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        csvfile = Path(tmp) / "rows.csv"
+        with csvfile.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+        csvfile.replace(path)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("lang", choices=PRIMARY)
@@ -306,11 +347,20 @@ def main():
     p.add_argument("--work", type=Path, help="Keep the new decoder workspace for inspection")
     p.add_argument("--stage", choices=("decode", "score", "both"), default="both")
     p.add_argument("--output", type=Path)
+    p.add_argument(
+        "--histogram", type=Path, help="Official clip counts by sample, length and edit distance"
+    )
     args = p.parse_args()
     if args.stage != "both" and args.work is None:
         p.error("--work is required for separate stages")
     if args.stage != "decode" and args.output is None:
         p.error("--output is required when scoring")
+    if args.histogram is not None and (
+        args.stage == "decode"
+        or args.split != "official"
+        or args.histogram.resolve() == args.output.resolve()
+    ):
+        p.error("--histogram needs a separate file for official scoring")
     if args.output is not None:
         args.output.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory(dir=args.output.parent if args.output else None) as tmp:
@@ -329,16 +379,16 @@ def main():
         if hyps is None:
             print(f"Recorded {args.lang} {args.split} decode in {work}")
             return
-        rows = score(args.lang, args.split, hyps)
+        histogram = Counter() if args.histogram is not None else None
+        rows = score(args.lang, args.split, hyps, histogram=histogram)
         if args.sessions:
             for row in rows:
                 row["protocol"] = "offline-speaker"
-        csvfile = Path(tmp) / "rows.csv"
-        with csvfile.open("w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
-            writer.writeheader()
-            writer.writerows(rows)
-        csvfile.replace(args.output)
+        if histogram is not None:
+            counts, exact, mean = _distribution(histogram, args.lang, args.sessions)
+            _write_csv(args.histogram, counts)
+            print(f"Exact transcripts {exact}/{len(hyps)}, unweighted mean error rate {mean:.4%}")
+        _write_csv(args.output, rows)
 
     n, new = (sum(r[k] for r in rows) for k in ("reference", "final"))
     metric = "WER" if args.lang == "en" else "CER"

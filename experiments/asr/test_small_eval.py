@@ -1,9 +1,67 @@
+import csv
 import shutil
+import sys
 
 import pytest
 
 from experiments.asr import kaldi_data
 from experiments.asr import small_eval as bench
+
+
+def test_official_histogram_distinguishes_utterance_mean_and_total_rate(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(bench, "HERE", tmp_path)
+    (tmp_path / "kaldi-official-en.csv").write_text(
+        "lang,sample,speaker,clips,reference,final\nen,new,8,3,12,3\n"
+    )
+    counts = [(10, 10, 0), (1, 2, 2), (1, 2, 2)]
+    # The two one-word utterances have 200% WER due to insertions.
+    records = [
+        {
+            "lang": "en",
+            "sample": "new",
+            "id": f"8-3-{i}",
+            "reference": n,
+            "recognized": m,
+            "final": e,
+        }
+        for i, (n, m, e) in enumerate(counts)
+    ]
+    monkeypatch.setattr(bench.kaldi_breakdown, "score", lambda *args: records)
+    monkeypatch.setattr(bench, "recognize", lambda *a, **kw: {r["id"]: [] for r in records})
+    main = tmp_path / "scores.csv"
+    histogram = tmp_path / "details" / "counts.csv"
+    argv = [
+        "score",
+        "en",
+        "--base",
+        str(tmp_path),
+        "--split",
+        "official",
+        "--output",
+        str(main),
+        "--histogram",
+        str(histogram),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    bench.main()
+    text = capsys.readouterr().out
+    assert "1/3, unweighted mean error rate 133.3333%" in text
+    assert "small 4/12 (33.33%)" in text
+    assert histogram.read_text().splitlines() == [
+        "lang,protocol,sample,reference,errors,clips",
+        "en,isolated,new,1,2,2",
+        "en,isolated,new,10,0,1",
+    ]
+    with main.open() as f:
+        assert next(csv.DictReader(f))["final"] == "4"
+    argv.append("--sessions")
+    bench.main()
+    assert "offline-speaker" in histogram.read_text()
+    argv[-2] = str(main)
+    with pytest.raises(SystemExit):
+        bench.main()
 
 
 def setup(tmp_path, lang, monkeypatch):
