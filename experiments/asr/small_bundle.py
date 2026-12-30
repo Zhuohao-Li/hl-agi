@@ -20,12 +20,15 @@ MODULES = (
     "small_graph_zh",
     "small_lex",
     "small_run",
+    "small_storage",
     "small_zh",
 )
 
 
 def _write(app, assets):
     """Store the sources verbatim and reject a package even one byte over budget."""
+    from . import small_storage
+
     with ZipFile(app, "w") as z:
         z.writestr(ZipInfo("__main__.py"), b"from experiments.asr.small_run import main\nmain()\n")
         for pkg in ("experiments", "experiments/asr"):
@@ -37,7 +40,8 @@ def _write(app, assets):
             if f.is_symlink():
                 raise ValueError("Deployment assets must not contain symlinks")
             if f.is_file():
-                z.writestr(ZipInfo(f.relative_to(assets).as_posix()), f.read_bytes())
+                name = f.relative_to(assets).as_posix()
+                z.writestr(ZipInfo(name), small_storage.store(name, f.read_bytes()))
     return small_run.sizes(app)
 
 
