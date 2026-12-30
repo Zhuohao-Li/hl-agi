@@ -127,7 +127,8 @@ def train(root, nj=2, lda=None, sat=None):
     args = [str(nj), *(str(n) for pair in budgets for n in pair)]
     if not reuse and hours >= SHORT_SCHEDULE_HOURS:
         args.insert(0, "--short")
-    kaldi_recipe.run(root, "bash", script, *args)
+    # Bash may read its script incrementally. Freeze it before a multi-hour run.
+    kaldi_recipe.run(root, "bash", "-c", script.read_text(), script, *args)
 
 
 def graph(root, lang, graphs=None):
