@@ -14,7 +14,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import small_graph_en, small_graph_zh
+from . import small_graph_compact, small_graph_en, small_graph_zh
 
 _FILES = (
     "words.txt",
@@ -28,16 +28,16 @@ _FILES = (
 _LANG = {b"EN": "lang_books", b"ZH": "lang_dense"}
 
 
-def _digest(folder):
+def _digest(folder, grammar=None):
     h = hashlib.sha256()
     for name in _FILES:
-        data = (folder / name).read_bytes()
+        data = grammar if grammar is not None and name == "G.fst" else (folder / name).read_bytes()
         h.update(struct.pack("<I", len(data)))
         h.update(data)
     return h.digest()
 
 
-def pack(root: Path, output: Path, budget=15_000_000):
+def pack(root: Path, output: Path, budget=15_000_000, *, english_grammar=None):
     """Write one graph seed. Refuse ambiguous language roots or a budget overrun."""
     languages = [k for k, v in _LANG.items() if (root / "data" / v / "G.fst").is_file()]
     if len(languages) != 1:
@@ -45,10 +45,20 @@ def pack(root: Path, output: Path, budget=15_000_000):
     tag = languages[0]
     folder = root / "data" / _LANG[tag]
     codec = small_graph_en if tag == b"EN" else small_graph_zh
+    encoded = codec.encode(folder)
+    grammar = None
+    if english_grammar is not None:
+        if tag != b"EN":
+            raise ValueError("Expected an English grammar")
+        if english_grammar == "shared":
+            grammar = encoded = small_graph_compact.shared_seed(encoded)
+        else:
+            encoded = small_graph_compact.quantize(encoded, english_grammar)
+            grammar = codec.decode(small_graph_compact.expand(encoded))
     stream = BytesIO()
-    stream.write(b"HLG1" + tag + _digest(folder))
+    stream.write(b"HLG1" + tag + _digest(folder, grammar))
     for name in _FILES:
-        data = codec.encode(folder) if name == "G.fst" else (folder / name).read_bytes()
+        data = encoded if name == "G.fst" else (folder / name).read_bytes()
         stream.write(struct.pack("<I", len(data)))
         stream.write(data)
     packed = lzma.compress(stream.getvalue())
@@ -105,7 +115,15 @@ def unpack(source: Path, root: Path, bin_dir: Path, *, compile_graph=True):
             if name != "G.fst":
                 (stage / name).write_bytes(data)
             elif tag == b"EN":
-                (stage / name).write_bytes(small_graph_en.decode(data))
+                if data.startswith(small_graph_compact.SHARED):
+                    if compile_graph:
+                        raise ValueError("Shared grammar requires the expanded English lexicon")
+                    # This verified seed is consumed before lexicon expansion.
+                    (stage / name).write_bytes(data)
+                else:
+                    if data.startswith(small_graph_compact.QUANTIZED):
+                        data = small_graph_compact.expand(data)
+                    (stage / name).write_bytes(small_graph_en.decode(data))
             else:
                 small_graph_zh.decode(data, stage, bin_dir)
         if stream.read() or _digest(stage) != digest:

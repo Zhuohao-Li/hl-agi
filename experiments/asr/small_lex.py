@@ -236,8 +236,13 @@ def unpack(source, root, *, bin_dir=None):
     phones = {key: i for key, i in phones.items() if i < first}
     phones.update({f"#{i}": first + i for i in range(limit + 1)})
     lexicon = _lexicon(symbols, words, phones)
-    grammar = _grammar((graph / "G.fst").read_bytes(), start, costs)
+    from . import small_graph_compact
+
     path = lm / "G.carpa"
+    seed = (graph / "G.fst").read_bytes()
+    if seed.startswith(small_graph_compact.SHARED):
+        seed = small_graph_compact.from_lm(seed, path, words["#0"])
+    grammar = _grammar(seed, start, costs)
     if (source / PAIRS).is_file():
         from . import small_context
 

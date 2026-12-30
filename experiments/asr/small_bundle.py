@@ -20,6 +20,7 @@ MODULES = (
     "small_en_entropy",
     "small_extended",
     "small_graph",
+    "small_graph_compact",
     "small_graph_en",
     "small_graph_storage",
     "small_graph_zh",
@@ -157,6 +158,7 @@ def build(
     word_pairs=False,
     extended_pairs=False,
     english_entropy=False,
+    english_grammar=None,
     english_predictive=False,
     english_step=None,
     english_si_step=None,
@@ -184,6 +186,13 @@ def build(
         raise ValueError("--refine-zh requires speaker bases")
     if english_curvature and not adapted:
         raise ValueError("--english-curvature requires speaker bases")
+    if english_grammar == "shared":
+        if lexicon is None:
+            raise ValueError("Shared grammar requires --lexicon")
+    elif english_grammar is not None and (
+        type(english_grammar) is not int or not 1 <= english_grammar <= 15
+    ):
+        raise ValueError("--english-grammar requires an integer in [1, 15] or shared")
     if extended_pairs:
         word_pairs = True
     if word_pairs and lexicon is None:
@@ -227,7 +236,10 @@ def build(
                 _pack_speaker(assets, name, clean460=clean460, english_curvature=english_curvature)
         for lang, codec in (("zh", small_zh), ("en", small_en)):
             root = BASE / small_run.ROOTS[lang]
-            small_graph.pack(root, assets / f"{lang}_graph")
+            options = (
+                {"english_grammar": english_grammar} if lang == "en" and english_grammar else {}
+            )
+            small_graph.pack(root, assets / f"{lang}_graph", **options)
             if lang == "zh" and single_zh:
                 (assets / "zh_graph/single").touch()
             if lang == "zh" and refine_zh:
@@ -330,6 +342,12 @@ if __name__ == "__main__":
             help="Round common mixture weights",
         )
     parser.add_argument(
+        "--english-grammar",
+        type=lambda s: s if s == "shared" else int(s),
+        choices=[*range(1, 16), "shared"],
+        help="First-pass cost units per nat, or derive the trigram from the compact English LM",
+    )
+    parser.add_argument(
         "--english-entropy", action="store_true", help="Encode conditional word ranks and costs"
     )
     parser.add_argument(
@@ -371,6 +389,7 @@ if __name__ == "__main__":
         word_pairs=args.word_pairs,
         extended_pairs=args.extended_pairs,
         english_entropy=args.english_entropy,
+        english_grammar=args.english_grammar,
         english_predictive=args.english_predictive,
         english_step=args.english_step,
         english_si_step=args.english_si_step,
