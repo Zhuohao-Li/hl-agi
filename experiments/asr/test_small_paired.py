@@ -39,6 +39,7 @@ def test_pair_by_speaker_partition_and_check_protocol(tmp_path):
         ("adapted", "en", 2564, 313, 273, 250),
         ("adapted", "zh", 1735, 227, 195, 198),
         ("expanded", "en", 2564, 313, 253, 234),
+        ("mmi4", "en", 2564, 313, 232, 217),
     ],
 )
 def test_development_replay(variant, lang, n, previous, isolated, offline):
