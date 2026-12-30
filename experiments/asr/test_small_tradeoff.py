@@ -87,6 +87,17 @@ def test_per_wav_needs_a_matching_reference_run(tmp_path):
     assert result["baseline"] == "b" * 64 and result["all"]["saved_points_95"] == [0, 0]
 
 
+def test_same_package_with_different_compiled_assets(tmp_path):
+    scores, counts = sample(tmp_path)
+    for r in scores + counts:
+        r.update(cache_sha256="c" * 64, cache_bytes=5000)
+    assert compare(tmp_path, scores, counts)["cache_bytes"] == 5000
+    for r in counts:
+        r["cache_sha256"] = "d" * 64
+    with pytest.raises(ValueError, match="Histogram"):
+        compare(tmp_path, scores, counts)
+
+
 @pytest.mark.parametrize(
     "error", ["mixed", "missing", "wrong", "repeated", "impossible", "pooled", "reference"]
 )

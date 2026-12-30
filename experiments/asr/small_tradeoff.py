@@ -23,13 +23,25 @@ def _identity(rows, lang):
     for r in rows:
         if r["lang"] != lang or r.get("protocol", "isolated") != "isolated":
             raise ValueError("Expected independent recordings in one language")
-        identities.add((r["package_sha256"], int(r["package_bytes"]), r.get("features", "batch")))
+        identities.add(
+            (
+                r["package_sha256"],
+                int(r["package_bytes"]),
+                r.get("features", "batch"),
+                r.get("cache_sha256"),
+                int(r.get("cache_bytes", 0)),
+            )
+        )
     if len(identities) != 1:
         raise ValueError("Missing or mixed package identity")
-    digest, size, features = identities.pop()
+    digest, size, features, cache, expanded = identities.pop()
     if not re.fullmatch("[0-9a-f]{64}", digest) or size < 1 or features not in ("batch", "per-wav"):
         raise ValueError("Invalid package identity")
-    return digest, size, features
+    if (cache, expanded) != (None, 0) and (
+        not re.fullmatch("[0-9a-f]{64}", cache or "") or expanded < 1
+    ):
+        raise ValueError("Invalid expanded cache identity")
+    return digest, size, features, cache, expanded
 
 
 def _groups(rows, lang, *, legacy=False):
@@ -67,7 +79,7 @@ def _summary(rows, hist, lang):
 def compare(lang, scores, histogram, *, against=None, budget=None, directory=Path(__file__).parent):
     """Require the same audio partition, adaptation and feature protocol for both sides."""
     scored, frequency = _read(scores), _read(histogram)
-    digest, size, features = key = _identity(scored, lang)
+    digest, size, features, cache, expanded = key = _identity(scored, lang)
     if key != _identity(frequency, lang):
         raise ValueError("Histogram belongs to a different release or feature protocol")
     if budget is not None and size >= budget:
@@ -79,7 +91,7 @@ def compare(lang, scores, histogram, *, against=None, budget=None, directory=Pat
         base, baseline = original, _BASELINE[lang]
     else:
         older = _read(against)
-        baseline, _, method = _identity(older, lang)
+        baseline, _, method, _, _ = _identity(older, lang)
         if method != features:
             raise ValueError("Different feature protocols")
         base = _groups(older, lang)
@@ -119,6 +131,8 @@ def compare(lang, scores, histogram, *, against=None, budget=None, directory=Pat
         "lang": lang,
         "package_sha256": digest,
         "package_bytes": size,
+        "cache_sha256": cache,
+        "cache_bytes": expanded if cache else None,
         "features": features,
         "baseline": baseline,
         "all": _summary(paired, hist, lang),
