@@ -92,6 +92,25 @@ def _encode(words, logp, count=None, backoff=None):
     return struct.pack("<II", len(words), len(data)) + data
 
 
+def _lookup(index, histories, owner, ids, low):
+    # The suffix probability is the first explicit shorter context, with the
+    # backoff of each missing level. -1 means the suffix prefix was pruned.
+    keys, order, prob, backoff = index
+    out = np.empty(len(ids), "i4")
+    for start in range(0, len(ids), 2_000_000):
+        sl = slice(start, start + 2_000_000)
+        ctx = histories[owner[sl]]
+        target = (ctx.astype("i8") << 16) + ids[sl]
+        by_key = target.argsort()
+        pos = np.empty_like(by_key)
+        pos[by_key] = keys.searchsorted(target[by_key]).clip(max=len(keys) - 1)
+        hit = keys[pos] == target
+        out[sl] = np.where(hit, order[pos], -1)
+        low[sl] += np.where(ctx >= 0, backoff[ctx], 0)
+        low[sl] = np.where(hit, prob[order[pos]], low[sl])
+    return out
+
+
 def _encode_lm(info, states, address, limit):
     bos, eos = _INFO.unpack(info)[1:4:2]
     uni = np.where(address >= 0, states[address], 0).view("f4")
@@ -99,20 +118,20 @@ def _encode_lm(info, states, address, limit):
     address = address[words]
     freq = uni[words]
     blob = info + struct.pack("<I", len(uni)) + _encode(words, freq)
-    # The start marker's language-model cost is a sentinel. Each sentence
-    # starts as often as it ends, regardless of that sentinel.
+    # Each sentence starts as often as it ends. Ignore the BOS sentinel.
     freq[words == bos] = uni[eos]
-    for order, fraction in enumerate((0.36, 0.30, 0.34), 2):
+    indexes = []
+    last = suffix = None
+    for order, fraction in enumerate((0.36, 0.33, 0.31), 2):
         owner, ids, prob, child = _children(states, address)
         if order == 2:
-            # Continuation unigrams underestimate frequent function words.
-            # Estimate their use with three passes over the bigram transitions.
+            # Estimate visits from the actual bigram transitions.
             prior = pi = np.exp(freq)
             transition = np.exp(prob)
             for _ in range(3):
                 visits = np.bincount(ids, weights=pi[owner] * transition, minlength=len(uni))
                 visits[bos] = visits[eos]
-                pi = visits[words] + 0.2 * prior
+                pi = visits[words] + 0.15 * prior
                 pi /= pi.sum()
             del transition
             freq = np.log(pi.clip(min=1e-12)).astype("f4")
@@ -120,24 +139,71 @@ def _encode_lm(info, states, address, limit):
             rank = np.zeros(len(uni), "u2")
             rank[ranked] = np.arange(len(words))
             blob += ranked.astype("<u2").tobytes()
-        # Prefer likely phrases. Keep exceptions to a context-free guess,
-        # including unexpectedly rare successions of common words.
+
+        # Test the actual shorter phrase that would replace each entry.
+        bow = np.where(address >= 0, states[address + 1], 0).view("f4")
+        low = uni[ids]
+        if order >= 3:
+            shorter = _lookup(indexes[0], last, owner, ids, low)
+        if order == 4:
+            _lookup(indexes[1], suffix, owner, ids, low)
         joint = freq[owner] + prob
-        gain = prob - uni[ids]
-        score = joint + 0.05 * gain.clip(min=0) + 0.15 * (-gain - 1).clip(min=0)
+        lower_prob = np.exp(low)
+        covered = np.bincount(owner, weights=lower_prob, minlength=len(address))
+        total = np.bincount(owner, weights=np.exp(prob), minlength=len(address))
+        total += np.exp(bow) * (1 - covered.clip(max=1))
+        del covered
+        # The cost of replacing p by a backoff q, per unit mass, is
+        # (p log(p/q) - p + q) / p = exp(log q - log p) - 1 - (log q - log p).
+        low -= prob
+        low += bow[owner]
+        score = np.expm1(low)
+        score -= low
+        del low
+        np.maximum(score, 1e-5, out=score)
+        np.log(score, out=score)
+        score *= 0.50
+        score += joint
+        score += 0.04 * (prob - uni[ids])
+        if order > 2:
+            score += 0.09 * prob
+        if order < 4:
+            score += 0.6 * (child >= 0)
         k = min(len(ids), max(1, int(limit * fraction)))
-        if k == 0:
-            raise ValueError("No reachable four-gram continuation")
+        if not k:
+            raise ValueError("No four-gram continuations")
         selected = np.flatnonzero(score >= np.partition(score, -k)[-k])
-        del gain, score
-        # Parent first, then child rank, so packed gaps are typically small.
+        del score
+        # Group siblings, then order by frequency to store small rank gaps.
         key = (owner[selected].astype("i8") << 16) + rank[ids[selected]]
         keep = selected[np.argsort(key)]
+        del selected, key
         count = np.bincount(owner[keep], minlength=len(address)).astype("i4")
-        backoff = np.where(address >= 0, states[address + 1], 0).view("f4")
-        blob += _encode(rank[ids[keep]], prob[keep], count, backoff)
+        # Recover most of the discarded mass, without raising backoff above 1.
+        total -= np.bincount(owner[keep], weights=np.exp(prob[keep]), minlength=len(count))
+        remain = 1 - np.bincount(owner[keep], weights=lower_prob[keep], minlength=len(count))
+        target = np.log(total.clip(min=0.001) / remain.clip(min=0.001)).astype("f4")
+        bow += 0.68 * (np.clip(target, bow, np.maximum(bow, 0)) - bow)
+        del total, remain, target, lower_prob
+        blob += _encode(rank[ids[keep]], prob[keep], count, bow)
         freq, address = joint[keep], child[keep]
-        del owner, ids, prob, child, joint, key, keep, selected
+
+        if order < 4:
+            last = ids[keep]
+            ctx = owner[keep]
+            if order == 2:
+                ctx = words[ctx]
+                expanded = np.zeros(len(uni), "f4")
+                expanded[words] = bow
+                bow = expanded
+            else:
+                suffix = shorter[keep]
+                del shorter
+            keys = (ctx.astype("i8") << 16) + last
+            idx = np.argsort(keys).astype("i4")
+            indexes.append((keys[idx], idx, prob[keep], bow))
+            del keys, ctx
+        del owner, ids, prob, child, joint, keep
     return blob
 
 
@@ -146,7 +212,8 @@ def pack(root, output, budget=47_500_000):
     folder = Path(root) / "data/lang_fourgram"
     digest = hashlib.sha256((folder / "words.txt").read_bytes()).digest()
     model = _read(folder / "G.carpa")
-    limit = int(budget * 0.60)
+    # Start near 27 million entries per 47.5 MB, then check actual bytes.
+    limit = budget * 54 // 95
     while limit > 0:
         payload = b"EN4A" + digest + _encode_lm(*model, limit)
         if len(payload) <= budget:

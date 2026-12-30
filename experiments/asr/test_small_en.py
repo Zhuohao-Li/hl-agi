@@ -105,3 +105,40 @@ def test_native_lattice_final_cost_uses_fourgram(tmp_path):
         stdout=subprocess.PIPE,
     )
     assert float(out.stdout.strip().split()[-1].split(",")[0]) == pytest.approx(0.75)
+
+
+def test_lookup_uses_shorter_order_backoff_for_missing_phrases():
+    # Two explicit entries, sorted by key but not by storage order.
+    keys = np.array([1 * 65536 + 7, 2 * 65536 + 8], "i8")
+    order = np.array([1, 0])
+    scores = np.array([-4.0, -3.0], "f4")
+    bow = np.array([0.0, -0.5, -1.0], "f4")
+    fallback = np.full(6, -8.0, "f4")
+    positions = lm._lookup(
+        (keys, order, scores, bow),
+        np.array([2, -1, 1]),
+        np.array([0, 0, 1, 1, 2, 2]),
+        np.array([7, 8, 7, 8, 7, 8]),
+        fallback,
+    )
+    assert positions.tolist() == [-1, 0, -1, -1, 1, -1]
+    assert fallback.tolist() == [-9.0, -4.0, -8.0, -8.0, -3.0, -8.5]
+
+
+def test_exact_and_pruned(tmp_path):
+    model = lm._read(table(tmp_path) / "data/lang_fourgram/G.carpa")
+    for limit, pruned in [(1000, False), (6, True)]:
+        data = lm._encode_lm(*model, limit)
+        path = tmp_path / f"test-{limit}.carpa"
+        lm._write(BytesIO(data), path)
+        _, states, address = lm._read(path)
+        _, ids, prob, nxt = lm._children(states, address[[2, 4]])
+        if not pruned:
+            assert ids.tolist() == [2, 5, 2]
+            assert prob.tolist() == [-2.0, -1.0, -1.25]
+        else:
+            assert len(ids) == 2
+        _, _, _, nextrow = lm._children(states, nxt)
+        _, ids, p4, _ = lm._children(states, nextrow)
+        assert ids.tolist() == [5]
+        assert p4.tolist() == [-0.75]
