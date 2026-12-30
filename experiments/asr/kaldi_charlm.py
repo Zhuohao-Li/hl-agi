@@ -253,11 +253,18 @@ def rescore(root, directory, output, cache=DIRECTORY):
     return output
 
 
-def decode(root, archive, lmwt=18, temperature=1.5):
+def _scale(root):
+    """The compact speaker-adapted model needs a little more acoustic evidence."""
+    return 15 if (root / "exp/sat/graph_direct/basis.mat").is_file() else 18
+
+
+def decode(root, archive, lmwt=None, temperature=1.5):
     """Minimum Bayes risk decoding with the original direct-graph word IDs."""
+    root = Path(root).resolve()
+    if lmwt is None:
+        lmwt = _scale(root)
     if not all(math.isfinite(x) and x > 0 for x in (lmwt, temperature)):
         raise ValueError("Expected positive finite LM weight and temperature")
-    root = Path(root).resolve()
     _vocabulary(root)
     with TemporaryDirectory() as tmp:
         ids = Path(tmp) / "ids"
@@ -304,7 +311,7 @@ def _gated_index(root, split, work, cache):
             kaldi_fusion._run(
                 root,
                 'lattice-scale --acoustic-scale="$1" --lm-scale="$2" "$3" "$4"',
-                str(1 / (18 * 1.5)),
+                str(1 / (_scale(root) * 1.5)),
                 str(1 / 1.5),
                 f"ark:{archive}",
                 f"ark,scp:{work}/{name}.scaled.ark,{index}",

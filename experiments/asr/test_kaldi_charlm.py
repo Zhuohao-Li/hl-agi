@@ -177,3 +177,20 @@ def test_blend_aligns_independent_passes_and_shares_checked_model(compiled, monk
     (second / lm.WORDS).write_text("乙 2\n")
     with pytest.raises(ValueError, match="different vocabularies"):
         lm.blend(primary, second, "demo", cache)
+
+
+def test_speaker_basis_has_its_own_default_scale(compiled, monkeypatch):
+    root, _ = compiled
+    original = lm.kaldi_fusion._run
+    scales = []
+
+    def run(root, command, *args, **kwargs):
+        scales.append(float(args[0]))
+        return original(root, command, *args, **kwargs)
+
+    monkeypatch.setattr(lm.kaldi_fusion, "_run", run)
+    lm.decode(root, root / "characters.ark")
+    (root / "exp/sat/graph_direct/basis.mat").touch()
+    lm.decode(root, root / "characters.ark")
+    lm.decode(root, root / "characters.ark", lmwt=20)
+    assert scales == [1 / 27, 1 / 22.5, 1 / 30]
