@@ -164,6 +164,20 @@ def test_sat_only_from_corpus(source, monkeypatch):
         tree.train(root, lda=(100, 200))
 
 
+def test_large_sat_schedule_and_budget_stamp(source):
+    base = source.parents[1]
+    for name in ("final.mat", "splice_opts", "trans.2", "trans.3"):
+        (source / "exp/ali" / name).write_bytes(b"input")
+    (source / "data/train/utt2dur").write_text("A 1656000\n")
+    root = tree.workspace(base, "en", sat_only=True)
+    stub_kaldi(root)
+    tree.train(root, sat=(5000, 100000))
+    (call,) = (root / "calls").read_text().splitlines()
+    assert "--num-iters 26 --max-iter-inc 19 --realign-iters 7 14 21" in call
+    assert "--fmllr-iters 3 6 12 18" in call
+    assert (root / "exp/sat/budgets").read_text() == "5000 100000 large-sat-v1\n"
+
+
 def test_sat_only_requires_all_transforms_and_separate_workspace(source):
     base = source.parents[1]
     tree.workspace(base, "en")
