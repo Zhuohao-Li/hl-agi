@@ -70,7 +70,7 @@ def decode(
             [
                 "bash",
                 "-c",
-                'source ./path.sh >&2 && exec "$@"',
+                'source ./path.sh >&2 && exec "$@" >&2',
                 "decode",
                 *command,
                 *options,

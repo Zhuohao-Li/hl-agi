@@ -28,14 +28,18 @@ lattice-best-path() { echo "$*" > best; cat; }
 
 
 @pytest.mark.parametrize("sat", [False, True])
-def test_recipe_and_reuse(recipe, sat):
+def test_recipe_and_reuse(recipe, sat, capfd):
     root, out = recipe
     script = root / "steps" / ("decode_fmllr.sh" if sat else "decode.sh")
     script.parent.mkdir()
-    script.write_text('#!/bin/bash\n[[ "$LOCAL_KALDI" == ready ]] && echo "$*" > options\n')
+    script.write_text(
+        '#!/bin/bash\necho progress\n[[ "$LOCAL_KALDI" == ready ]] && echo "$*" > options\n'
+    )
     script.chmod(0o755)
     args = root, "tri1", "tg", "dev"
     target = decode(*args, sat=sat, nj=2)
+    captured = capfd.readouterr()
+    assert captured.out == "" and "progress" in captured.err
     assert (root / "options").read_text().strip() == (
         "--skip-scoring true --cmd run.pl --nj 2 --beam 13 --lattice-beam 7 "
         "exp/tri1/graph_tg data/dev exp/tri1/decode_tg_dev"
