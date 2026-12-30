@@ -49,12 +49,23 @@ def _write(app, assets):
     return small_run.sizes(app)
 
 
-def _pack_speaker(assets, name):
+def _sat_paths(name, clean460):
+    """Keep the transform source paired with the selected pre-MMI model."""
+    # The expanded English graph copies the model but not the training archives.
+    if name == "en" and clean460:
+        from . import kaldi_clean_fit
+
+        sat = kaldi_clean_fit.completed_sat(BASE)
+        return sat, sat
+    model = BASE / small_run.ROOTS[name] / "exp/sat"
+    source = BASE / "deep/en/exp/sat" if name == "en" else model
+    return model, source
+
+
+def _pack_speaker(assets, name, *, clean460=False):
     from . import small_adapt
 
-    # The expanded English graph copies the model but not the training archives.
-    source = BASE / ("deep/en" if name == "en" else small_run.ROOTS[name]) / "exp/sat"
-    model = BASE / small_run.ROOTS[name] / "exp/sat"
+    model, source = _sat_paths(name, clean460)
     if (source / ".complete").read_bytes() != (model / ".complete").read_bytes():
         raise ValueError("Training transforms do not match this acoustic model")
     (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
@@ -89,6 +100,7 @@ def build(
     english_step=None,
     calibration=None,
     english_syntax=False,
+    clean460=False,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -112,8 +124,8 @@ def build(
         small_recipes.pack(BASE / "source", assets / "recipes")
         (assets / "acoustic").mkdir()
         fits = {"en": mmi, "zh": mmi_zh}
-        for name, folder in small_run.ROOTS.items():
-            sat = BASE / folder / "exp/sat"
+        for name in small_run.ROOTS:
+            sat, _ = _sat_paths(name, clean460)
             if name == "en" and english_step:
                 if mmi is not None:
                     from . import small_mmi
@@ -130,7 +142,7 @@ def build(
                 data = small_acoustic.pack(sat)
             (assets / "acoustic" / f"{name}.sat").write_bytes(data)
             if adapted:
-                _pack_speaker(assets, name)
+                _pack_speaker(assets, name, clean460=clean460)
         for lang, codec in (("zh", small_zh), ("en", small_en)):
             root = BASE / small_run.ROOTS[lang]
             small_graph.pack(root, assets / f"{lang}_graph")
@@ -176,6 +188,9 @@ def build(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--clean460", action="store_true", help="Use clean-460 English SAT and its speaker basis"
+    )
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
     parser.add_argument(
         "--calibrate-en", choices=("single", "fast"), help="Reweight complete English word lattices"
@@ -223,5 +238,6 @@ if __name__ == "__main__":
         english_step=args.english_step,
         calibration=args.calibrate_en,
         english_syntax=args.english_syntax,
+        clean460=args.clean460,
     )
     print(dict(sizes), sizes.total(), "bytes")

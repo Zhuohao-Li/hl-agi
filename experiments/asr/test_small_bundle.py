@@ -150,6 +150,17 @@ def test_speaker_basis_comes_from_matching_training_run(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Training transforms"):
         small_bundle._pack_speaker(assets, "en")
 
+    from experiments.asr import kaldi_clean_fit
+
+    root = tmp_path / kaldi_clean_fit.WORK
+    clean = root / "exp/sat"
+    clean.mkdir(parents=True)
+    for path in (clean / ".complete", root / "train.sha256"):
+        path.write_text(kaldi_clean_fit.COMBINED + "\n")
+    (clean / "trans.1").write_bytes(b"new speakers")
+    small_bundle._pack_speaker(assets, "en", clean460=True)
+    assert (assets / "acoustic/en.basis").read_bytes() == b"new speakers"
+
 
 def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeypatch):
     from experiments.asr import (

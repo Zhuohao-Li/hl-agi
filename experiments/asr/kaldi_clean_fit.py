@@ -25,8 +25,27 @@ from . import (
 
 SEED = "7f4f53d7baa36c21d41df4b481c829beb52f3bb8754660c1ebbf1b7d1bdbfbaa"
 COMBINED = "7347fa994a620b9f861da954e475f2a3870de0a634f66a0a19663263441cf273"
+TRAIN_TEXT = "37776f718d93b86690cfea938c73be44851be03899f1558cec2ba9a2a7d025b8"
 WORK = "clean460/en"
 GRAPH = "variants/en/deep/expand/data/lang_books"
+
+
+def transcripts(root):
+    """Use the normalized training words only, without utterance IDs."""
+    raw = (root / "data/train/text").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != TRAIN_TEXT:
+        raise ValueError("Changed clean-460 training text")
+    return (row.split(maxsplit=1)[1] for row in raw.decode().splitlines())
+
+
+def completed_sat(base):
+    """Both the speaker transforms and the original alignment model come from this run."""
+    root = base / WORK
+    sat = root / "exp/sat"
+    stamp = (root / "train.sha256").read_bytes()
+    if stamp.strip() != COMBINED.encode() or (sat / ".complete").read_bytes() != stamp:
+        raise ValueError("Incomplete clean-460 training run")
+    return sat
 
 
 def _seed(base):
@@ -89,6 +108,7 @@ def prepare(base, audio, lexicon):
     kaldi_setup.configure(root, "en", base / "source", base / "env/bin")
     kaldi_refresh.link(seed, root / "exp/seed")
     n, speakers = kaldi_data.write_rows("en", root, "train", earlier + extra)
+    transcripts(root)
     stats = kaldi_train_lexicon.build(
         root / "data/train/text",
         base / "en/data/local/dict",

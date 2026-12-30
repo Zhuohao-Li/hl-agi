@@ -6,6 +6,27 @@ import pytest
 from experiments.asr import kaldi_clean_fit as fit
 
 
+def test_clean_training_text_and_speaker_transform_origin(tmp_path, monkeypatch):
+    root = tmp_path / fit.WORK
+    train = root / "data/train"
+    train.mkdir(parents=True)
+    data = b"id-1 keep these words\nid-2 and these\n"
+    (train / "text").write_bytes(data)
+    with pytest.raises(ValueError, match="training text"):
+        fit.transcripts(root)
+    monkeypatch.setattr(fit, "TRAIN_TEXT", hashlib.sha256(data).hexdigest())
+    assert list(fit.transcripts(root)) == ["keep these words", "and these"]
+    sat = root / "exp/sat"
+    sat.mkdir(parents=True)
+    stamp = fit.COMBINED + "\n"
+    (root / "train.sha256").write_text(stamp)
+    (sat / ".complete").write_text("other model\n")
+    with pytest.raises(ValueError, match="Incomplete"):
+        fit.completed_sat(tmp_path)
+    (sat / ".complete").write_text(stamp)
+    assert fit.completed_sat(tmp_path) == sat
+
+
 def test_recheck_seed_identity_text_and_samples(tmp_path, monkeypatch):
     audio = tmp_path / "clip.wav"
     data = tmp_path / "wide/en/data/train"
