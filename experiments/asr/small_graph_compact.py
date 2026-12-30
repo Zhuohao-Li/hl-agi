@@ -175,7 +175,27 @@ def _rows(states, address, phrases, history, eos, disambig):
     return count, final, fresh, labels, cost
 
 
-def from_lm(seed, path, disambig):
+def _guide(root, second, third, prior, eos, disambig):
+    """Reuse class statistics to protect paths through pruned histories."""
+    _, _, active, words, cost = root
+    common = prior.rank[words] > 0
+    # Blend the continuation prior with word frequency for common words.
+    cost[common] = (cost[common] - prior.unigram[words[common]]) / 2
+
+    # The first row belongs to BOS. Other rows follow active unigrams
+    # in vocabulary order. Preserve any stronger explicit sentence ending.
+    final = second[1][1:]
+    classes = prior.group[words[active]]
+    estimate = 3.25 - prior.pair[classes, prior.group[eos]]
+    np.minimum(final, estimate.clip(min=0.125), out=final)
+
+    # A deleted continuation also pays #0, sometimes twice. Retain most
+    # of the penalty while giving the acoustic match more room in the beam.
+    for _, _, _, labels, costs in (second, third):
+        costs[labels == disambig] *= 0.75
+
+
+def from_lm(seed, path, disambig, *, guide=None):
     """Make the first-pass trigram from an unexpanded ConstArpa four-gram."""
     from . import small_en
 
@@ -216,6 +236,8 @@ def from_lm(seed, path, disambig):
     tri = (np.cumsum(active, dtype="i4")[tri[0]] - 1, *tri[1:])
     second = _rows(states, uni, bi, keep, eos, disambig)
     third = _rows(states, bigram[active], tri, np.zeros(len(tri[0]), bool), eos, disambig)
+    if guide is not None:
+        _guide(root, second, third, guide, eos, disambig)
     count, final, fresh, labels, cost = (
         np.concatenate(x) for x in zip(root, second, third, strict=True)
     )

@@ -18,7 +18,7 @@ class Tiny:
         if len(grammar) < fmt.size:
             raise ValueError("Truncated English grammar")
         magic, digest, n, k, q, bw, flag = fmt.unpack_from(grammar)
-        labels = Path(words).read_bytes()
+        labels = words if isinstance(words, bytes) else Path(words).read_bytes()
         if (
             magic not in (b"TC01", b"TC02")
             or hashlib.sha256(labels).digest() != digest

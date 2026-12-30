@@ -270,7 +270,17 @@ def unpack(source, root, *, bin_dir=None):
     path = lm / "G.carpa"
     seed = (graph / "G.fst").read_bytes()
     if seed.startswith(small_graph_compact.SHARED):
-        seed = small_graph_compact.from_lm(seed, path, words["#0"])
+        guide = None
+        if (source / "guide").is_file():
+            from .kaldi_tiny import Tiny
+
+            labels = "".join(f"{w} {i}\n" for w, i in words.items()).encode()
+            guide = Tiny(
+                (source / "tri.bin").read_bytes(),
+                (source / "special.bin").read_bytes(),
+                labels,
+            )
+        seed = small_graph_compact.from_lm(seed, path, words["#0"], guide=guide)
     grammar = _grammar(seed, start, costs)
     if (source / PAIRS).is_file():
         from . import small_context

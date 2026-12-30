@@ -274,6 +274,7 @@ def build(
     context_bytes=None,
     english_entropy=False,
     english_grammar=None,
+    english_guide=False,
     english_predictive=False,
     english_half_nat=False,
     english_implicit=False,
@@ -315,6 +316,8 @@ def build(
         raise ValueError("--sparse-zh uses full training text, omit --news-stride")
     if english_curvature and not adapted:
         raise ValueError("--english-curvature requires speaker bases")
+    if english_guide and (english_grammar != "shared" or english_class_lm is None):
+        raise ValueError("--english-guide requires --english-grammar shared and --english-class-lm")
     if english_grammar == "shared":
         if lexicon is None:
             raise ValueError("Shared grammar requires --lexicon")
@@ -384,6 +387,8 @@ def build(
                 {"english_grammar": english_grammar} if lang == "en" and english_grammar else {}
             )
             small_graph.pack(root, assets / f"{lang}_graph", **options)
+            if lang == "en" and english_guide:
+                (assets / "en_graph/guide").touch()
             if lang == "zh" and single_zh:
                 (assets / "zh_graph/single").touch()
             if lang == "zh" and refine_zh:
@@ -523,6 +528,11 @@ if __name__ == "__main__":
             help="Round common mixture weights",
         )
     parser.add_argument(
+        "--english-guide",
+        action="store_true",
+        help="Reuse word classes during first-pass English search",
+    )
+    parser.add_argument(
         "--english-grammar",
         type=lambda s: s if s == "shared" else int(s),
         choices=[*range(1, 16), "shared"],
@@ -603,6 +613,7 @@ if __name__ == "__main__":
         context_bytes=args.context_bytes,
         english_entropy=args.english_entropy,
         english_grammar=args.english_grammar,
+        english_guide=args.english_guide,
         english_predictive=args.english_predictive,
         english_half_nat=args.english_half_nat,
         english_implicit=args.english_implicit,
