@@ -78,17 +78,33 @@ def test_preflight_checks_each_utterance_and_frame(tmp_path, monkeypatch):
     archive.write_bytes(b"data")
     for name in ("feats.scp", "cmvn.scp"):
         (subset / name).write_text(f"a {archive}:1\nb {archive}:3\n")
-    for name in ("text", "feats.scp", "utt2spk"):
-        (tmp_path / "data/train" / name).write_text("a A\nb B\n")
+    for name in ("text", "utt2spk", "spk2utt"):
+        (subset / name).write_text("a a\nb b\n")
+    for file in subset.iterdir():
+        shutil.copy(file, tmp_path / "data/train" / file.name)
 
     def read(args, *, input=None):
         if args[0].name == "feat-to-len":
             return b"a 3\nb 2\n"
+        if args[0].name == "copy-matrix":
+            return b"a [ 1 0 ]\nb [ 1 0 ]\n"
         assert args[0].name == "copy-int-vector"
         return input
 
     monkeypatch.setattr(mmi.subprocess, "check_output", read)
     assert mmi._check_alignments(tmp_path, tmp_path) == (1, 2, 5)
+    for name in ("feats.scp", "cmvn.scp", "utt2spk", "spk2utt", "text"):
+        path = subset / name
+        contents = path.read_text()
+        left, right = (row.split()[1] for row in contents.splitlines())
+        path.write_text(f"a {right}\nb {left}\n")
+        with pytest.raises(ValueError, match="shard"):
+            mmi._check_alignments(tmp_path, tmp_path)
+        path.write_text(contents)
+    with monkeypatch.context() as edits:
+        edits.setattr(mmi.subprocess, "check_output", lambda *_: b"a [ 1 0 ]\nc [ 1 0 ]\n")
+        with pytest.raises(ValueError, match="Mismatched speaker transforms"):
+            mmi._check_alignments(tmp_path, tmp_path)
     (sat / "ali.1.gz").write_bytes(gzip.compress(b"a 1 2\nb 3 4 5\n"))
     with pytest.raises(ValueError, match="Alignment mismatch"):
         mmi._check_alignments(tmp_path, tmp_path)

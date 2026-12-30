@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import kaldi_setup, small_acoustic, small_mmi_audit
+from . import kaldi_audit, kaldi_gate, kaldi_setup, small_acoustic, small_mmi_audit
 
 SCRIPT = Path(__file__).with_name("kaldi_mmi.sh")
 GRAPH = "variants/en/deep/expand/exp/sat"
@@ -20,6 +20,37 @@ ZH_TEXT = "6dff6f8418eef370aed56cca830359e2454b6a3657345248ed0ca5cac796d07d"
 ZH_ALIGNED = "64a0cd3e85b04b41fcd3b276b18da562966888fa9bfb7c31abcd89a9642d76ee"
 
 
+def _check_splits(data, sat, nj, tools):
+    """Verify the speaker, waveform features and transcript on every SAT shard."""
+    tables = ("utt2spk", "spk2utt", "feats.scp", "cmvn.scp", "text")
+    remaining = {k: kaldi_audit._table(data / k) for k in tables}
+    for j in range(1, nj + 1):
+        subset = data / f"split{nj}/{j}"
+        rows = {k: kaldi_audit._table(subset / k) for k in tables}
+        utt, spk = rows["utt2spk"], rows["spk2utt"]
+        inverse = [(u, s) for s, ids in spk.items() for u in ids.split()]
+        if (
+            not utt
+            or len(inverse) != len(utt)
+            or dict(inverse) != utt
+            or spk.keys() != rows["cmvn.scp"].keys()
+            or not utt.keys() == rows["feats.scp"].keys() == rows["text"].keys()
+        ):
+            raise ValueError(f"Inconsistent speaker or feature assignments in SAT shard {j}")
+        for name in tables:
+            for key, value in rows[name].items():
+                if remaining[name].pop(key, None) != value:
+                    raise ValueError(f"Changed or repeated {name} entry in SAT shard {j}")
+        archive = sat / f"trans.{j}"
+        if not archive.stat().st_size:
+            raise ValueError("Missing speaker transforms")
+        text = subprocess.check_output([tools / "copy-matrix", f"ark:{archive}", "ark,t:-"])
+        if kaldi_gate._adapted(text.decode()).keys() != spk.keys():
+            raise ValueError(f"Mismatched speaker transforms in SAT shard {j}")
+    if any(remaining.values()):
+        raise ValueError("Incomplete SAT training shards")
+
+
 def _check_alignments(source, tools, *, missing=None):
     """Check every train key, including the lengths of any known SAT omissions."""
     missing = missing or {}
@@ -27,6 +58,7 @@ def _check_alignments(source, tools, *, missing=None):
     nj = int((sat / "num_jobs").read_text())
     if nj <= 0:
         raise ValueError("Missing SAT jobs")
+    _check_splits(data, sat, nj, tools)
     frames = {}
     for j in range(1, nj + 1):
         subset = data / f"split{nj}/{j}"
@@ -39,8 +71,6 @@ def _check_alignments(source, tools, *, missing=None):
                     or not Path(path).is_file()
                 ):
                     raise ValueError("Expected local training feature archives")
-        if not (sat / f"trans.{j}").stat().st_size:
-            raise ValueError("Missing speaker transforms")
         lengths = subprocess.check_output(
             [tools / "feat-to-len", f"scp:{subset}/feats.scp", "ark,t:-"]
         )
