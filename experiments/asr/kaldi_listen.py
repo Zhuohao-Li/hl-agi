@@ -1,4 +1,4 @@
-"""Transcribe one 16 kHz mono PCM16 WAV with a local Kaldi SAT model."""
+"""Transcribe 16 kHz mono PCM16 WAVs with a local Kaldi SAT model."""
 
 import argparse
 import math
@@ -31,7 +31,8 @@ from . import (
 )
 from .kaldi_setup import BASE
 
-_UTT = "speaker-000001"
+_KEY = "speaker-{:06d}"
+_UTT = _KEY.format(1)
 _MODES = {
     "en": (
         "lm3",
@@ -75,7 +76,7 @@ def _validate(wav):
         raise ValueError("Expected a mono 16 kHz PCM16 WAV") from exc
 
 
-def _stage(work, source, wav, lm):
+def _stage(work, source, recordings, lm):
     """Share only recipe/model inputs. All feature and decoder outputs are private."""
     graph = "lm3" if lm in kaldi_rescore.LMS else lm
     model = Path("exp/sat")
@@ -96,15 +97,17 @@ def _stage(work, source, wav, lm):
     for part in inputs:
         (work / part).symlink_to((source / part).resolve(strict=True))
     # Keep user filenames, including spaces or shell metacharacters, out of recipe commands.
-    (work / "input.wav").symlink_to(wav)
-    (data / "wav.scp").write_text(f"{_UTT} input.wav\n")
-    (data / "utt2spk").write_text(f"{_UTT} speaker\n")
-    (data / "spk2utt").write_text(f"speaker {_UTT}\n")
+    with (data / "wav.scp").open("w") as scp:
+        for key, wav in recordings.items():
+            (work / f"{key}.wav").symlink_to(wav)
+            scp.write(f"{key} {key}.wav\n")
+    (data / "utt2spk").write_text("".join(f"{key} speaker\n" for key in recordings))
+    (data / "spk2utt").write_text(f"speaker {' '.join(recordings)}\n")
     return graph, work / graphdir / "words.txt"
 
 
-def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None, cache=None):
-    _stage(work, source, wav, "direct")
+def _ensemble(work, source, lang, recordings, *, mode="ensemble", voxforge=None, cache=None):
+    _stage(work, source, recordings, "direct")
     kaldi_recipe.features(work, lang, "listen", 1)
     kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
     if mode in ("charlm", "blend"):
@@ -112,7 +115,7 @@ def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None, cache=
         if mode == "blend":
             tree = source.parent.parent / "tree/zh"
             other = work.parent / "tree"
-            _stage(other, tree, wav, "direct")
+            _stage(other, tree, recordings, "direct")
             (other / kaldi_charlm.OLD).symlink_to((tree / kaldi_charlm.OLD).resolve(strict=True))
             for part in ("data/listen/feats.scp", "data/listen/cmvn.scp"):
                 (other / part).symlink_to((work / part).resolve(strict=True))
@@ -170,9 +173,9 @@ def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None, cache=
     )
 
 
-def _heuristic(work, source, lang, wav):
+def _heuristic(work, source, lang, recordings):
     lm = "dense" if lang == "zh" else "books"
-    _stage(work, source, wav, lm)
+    _stage(work, source, recordings, lm)
     kaldi_recipe.features(work, lang, "listen", 1)
     kaldi_decode.decode(work, "sat", "lm3", "listen", sat=True)
     kaldi_rescore.rescore(work, "sat", "listen", lm=lm)
@@ -188,10 +191,15 @@ def _heuristic(work, source, lang, wav):
     return kaldi_fusion.predict(work, "listen")
 
 
-def transcribe(
-    lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, temperature=1, system=None
-):
+def transcribe(lang, wav, **options):
     """Decode WAV without creating a transcript or a decode directory in the trained recipe."""
+    return transcribe_batch(lang, [wav], **options)[0]
+
+
+def transcribe_batch(
+    lang, wavs, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, temperature=1, system=None
+):
+    """Decode one speaker's recordings in input order. All clips inform each transform."""
     if lm not in _MODES.get(lang, ()):
         raise ValueError(f"Unsupported language and recognizer combination {lang!r}, {lm!r}")
     selectable = {
@@ -212,27 +220,34 @@ def transcribe(
         mbr or lmwt != 12 or wip != 0
     ):
         raise ValueError("Combined systems use fixed decoder settings")
-    wav = Path(wav).resolve(strict=True)
-    _validate(wav)
+    if isinstance(wavs, (str, Path)):
+        raise TypeError("Expected a sequence of WAVs from one speaker")
+    recordings = {_KEY.format(i): Path(wav).resolve(strict=True) for i, wav in enumerate(wavs, 1)}
+    if not recordings or (len(recordings) > 1 and lm not in ("compact", "blend")):
+        raise ValueError("Expected one WAV or a same-speaker batch for compact or blend")
+    for wav in recordings.values():
+        _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
         if lm in ("expanded", "fourgram", "single", "compact"):
             source = kaldi_full.english_root(
                 base, system or {"single": "wide", "compact": "deep"}.get(lm, "scale")
             )
-            rows = _ensemble(work, source, lang, wav, mode=lm, voxforge=Path(base) / "voxforge")
+            rows = _ensemble(
+                work, source, lang, recordings, mode=lm, voxforge=Path(base) / "voxforge"
+            )
         elif lm in ("scaled", "gated", "news", "charlm", "blend"):
             default = "wide" if lm == "blend" else kaldi_scaled.SYSTEM[lang]
             source = Path(base) / (system or default) / lang
             # Resolve the character LM alongside this model, including external packages.
             cache = Path(base).absolute().parent / "asr/kaldi_charlm"
-            rows = _ensemble(work, source, lang, wav, mode=lm, cache=cache)
+            rows = _ensemble(work, source, lang, recordings, mode=lm, cache=cache)
         elif lm == "ensemble":
-            rows = _ensemble(work, Path(base) / lang, lang, wav)
+            rows = _ensemble(work, Path(base) / lang, lang, recordings)
         elif lm == "hl":
-            rows = _heuristic(work, Path(base) / lang, lang, wav)
+            rows = _heuristic(work, Path(base) / lang, lang, recordings)
         else:
-            graph, word_table = _stage(work, Path(base) / lang, wav, lm)
+            graph, word_table = _stage(work, Path(base) / lang, recordings, lm)
             kaldi_recipe.features(work, lang, "listen", 1)
             hyp = kaldi_decode.decode(work, "sat", graph, "listen", sat=True, lmwt=lmwt, wip=wip)
             directory = hyp.parent
@@ -245,9 +260,10 @@ def transcribe(
             if mbr:
                 hyp = kaldi_mbr.decode(directory, lmwt=lmwt, wip=wip, temperature=temperature)
             rows = kaldi_score.transcripts(word_table, hyp)
-        if set(rows) != {_UTT}:
-            raise ValueError("Expected exactly one listen hypothesis")
-        return ("" if lang == "zh" else " ").join(rows[_UTT])
+        if rows.keys() != recordings.keys():
+            raise ValueError("Expected one listen hypothesis for each recording")
+        join = ("" if lang == "zh" else " ").join
+        return [join(rows[key]) for key in recordings]
 
 
 @contextmanager

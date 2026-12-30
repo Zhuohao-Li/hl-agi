@@ -76,13 +76,20 @@ def prepare(app, work, langs, bin_dir, jobs=1):
     (work / ".ready").write_text(" ".join([_key(app), *langs]) + "\n")
 
 
-def listen(app, work, lang, wavs):
+def listen(app, work, lang, wavs, *, same_speaker=False):
     from . import kaldi_listen
 
     key, *langs = (work / ".ready").read_text().split()
     if lang not in langs or key != _key(app):
         raise ValueError("Wrong package or language in this workspace")
     lm, system = ("compact", "deep") if lang == "en" else ("blend", "context")
+    if same_speaker:
+        with kaldi_listen.diagnostics():
+            texts = kaldi_listen.transcribe_batch(
+                lang, wavs, base=work / "kaldi", system=system, lm=lm
+            )
+        print(*texts, sep="\n", flush=True)
+        return
     for wav in wavs:
         with kaldi_listen.diagnostics():
             text = kaldi_listen.transcribe(lang, wav, base=work / "kaldi", system=system, lm=lm)
@@ -101,6 +108,11 @@ def main():
     decode.add_argument("lang", choices=LANGUAGES)
     decode.add_argument("wav", type=Path, nargs="+")
     decode.add_argument("--work", type=Path, help="Reuse a prepared workspace")
+    decode.add_argument(
+        "--same-speaker",
+        action="store_true",
+        help="Adapt jointly across one speaker's full batch. Default: independent WAVs.",
+    )
     for cmd in (setup, decode):
         cmd.add_argument("--bin", type=Path, default=Path(".cache/kaldi/env/bin"))
         cmd.add_argument("--jobs", type=int, choices=(1, 2, 3), default=1, help="Graph builds")
@@ -129,11 +141,11 @@ def _dispatch(app, args):
         langs = [args.lang] if args.lang else list(LANGUAGES)
         expand(args.work.absolute(), langs)
     elif args.work:
-        listen(app, args.work.absolute(), args.lang, args.wav)
+        listen(app, args.work.absolute(), args.lang, args.wav, same_speaker=args.same_speaker)
     else:
         for wav in args.wav:
             _validate(wav)
         with TemporaryDirectory() as tmp:
             work = Path(tmp) / "runtime"
             expand(work, [args.lang])
-            listen(app, work, args.lang, args.wav)
+            listen(app, work, args.lang, args.wav, same_speaker=args.same_speaker)
