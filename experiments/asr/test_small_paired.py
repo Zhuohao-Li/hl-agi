@@ -30,17 +30,21 @@ def test_pair_by_speaker_partition_and_check_protocol(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "lang,n,previous,isolated,offline",
-    [("en", 2564, 313, 273, 250), ("zh", 1735, 227, 195, 198)],
+    "variant,lang,n,previous,isolated,offline",
+    [
+        ("adapted", "en", 2564, 313, 273, 250),
+        ("adapted", "zh", 1735, 227, 195, 198),
+        ("expanded", "en", 2564, 313, 253, 234),
+    ],
 )
-def test_development_replay(lang, n, previous, isolated, offline):
+def test_development_replay(variant, lang, n, previous, isolated, offline):
     import csv
     from pathlib import Path
 
     from experiments.asr.kaldi_impact import impact
 
     directory = Path(__file__).parent
-    with (directory / f"adapted-confirm-{lang}.csv").open() as stream:
+    with (directory / f"{variant}-confirm-{lang}.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     with (directory / f"small-confirm-{lang}.csv").open() as stream:
         baseline = {row["id"]: row for row in csv.DictReader(stream)}
