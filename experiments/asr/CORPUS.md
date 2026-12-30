@@ -81,3 +81,18 @@ done
 ```
 
 这是按句更新的无监督说话人适配。传入同一人的录音后，程序会重新计算倒谱均值和两轮 fMLLR 变换。它不自动保留历史、不看用户转写，也不提供句内流式字幕。
+
+## 本地听写
+
+准备好上述模型后，可把听写和会话命令打成同一个 Python 文件。输入应为 16 kHz 单声道 PCM16 WAV。以下两条示例音频来自旧的 holdout 分区。可以直接换成自己的录音。
+
+```sh
+.venv/bin/python -B -S -m experiments.asr.kaldi_pack runs/scale/asr.pyz
+.venv/bin/python -I runs/scale/asr.pyz en .cache/asr/holdout/en-0006.wav --system wide --lm fourgram
+.venv/bin/python -I runs/scale/asr.pyz zh .cache/asr/holdout/zh-0017.wav --system wide --lm blend
+.venv/bin/python -I runs/scale/asr.pyz causal en current.wav --system wide --fourgram --history previous.wav
+.venv/bin/python -m experiments.asr.kaldi_budget .cache/kaldi/variants/en/wide/expand fourgram
+.venv/bin/python -m experiments.asr.kaldi_budget .cache/kaldi/wide/zh charlm --companion .cache/kaldi/tree/zh
+```
+
+外部目录运行时加 `--base /完整路径/.cache/kaldi`，旁边保留 `.cache/asr`。压缩包只收录 Python 源码。还需要 Python 3.12、NumPy、Kaldi 和 OpenFst、脚本与已构建的模型。当前机器的 Kaldi 环境约 286 MiB，公共脚本约 5 MiB。上面两个 `wide` 配置的主要推理文件分别为 1,747.93 MiB 和 849.04 MiB。英文四元表约占 1.35 GB。训练数据、调试和解码缓存不属于部署包。
