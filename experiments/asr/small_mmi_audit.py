@@ -12,6 +12,13 @@ import json
 import re
 from pathlib import Path
 
+UPDATE_COUNTS = (4, 8, 12)
+
+
+def check_updates(count):
+    if type(count) is not int or count not in UPDATE_COUNTS:
+        raise ValueError(f"Expected MMI updates in {UPDATE_COUNTS}")
+
 
 def _keys(path):
     rows = [row.split()[0] for row in path.read_text().splitlines()]
@@ -60,8 +67,7 @@ def _accumulator(path, count, failures, frames):
 
 def audit(work, *, updates=4):
     """Cross-check individual denominator IDs and per-job counts for all updates."""
-    if updates not in (4, 8):
-        raise ValueError("Expected four or eight MMI updates")
+    check_updates(updates)
     work = Path(work)
     mmi = work / "exp/mmi"
     train, logs = mmi / "train", mmi / "log"
@@ -105,5 +111,5 @@ def audit(work, *, updates=4):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path)
-    parser.add_argument("--updates", type=int, choices=(4, 8), default=4)
+    parser.add_argument("--updates", type=int, choices=UPDATE_COUNTS, default=4)
     print(json.dumps(audit(**vars(parser.parse_args())), indent=2))

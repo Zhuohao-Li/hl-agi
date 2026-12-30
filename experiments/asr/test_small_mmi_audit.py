@@ -42,21 +42,22 @@ def run(tmp_path):
     return tmp_path
 
 
-def test_eight_updates_require_all_logs_and_the_final_model(run):
+@pytest.mark.parametrize("count", (8, 12))
+def test_longer_runs_require_all_logs_and_the_final_model(run, count):
     mmi = run / "exp/mmi"
     logs = mmi / "log"
-    for step in range(4, 8):
+    for step in range(4, count):
         for j in (1, 2):
             (logs / f"acc.{step}.{j}.log").write_bytes((logs / f"acc.0.{j}.log").read_bytes())
         (logs / f"update.{step}.log").write_text(
             (logs / "update.0.log").read_text().replace("1.mdl", f"{step + 1}.mdl")
         )
-    (mmi / "8.mdl").touch()
+    (mmi / f"{count}.mdl").touch()
     with pytest.raises(ValueError, match="Final model"):
-        audit(run, updates=8)
+        audit(run, updates=count)
     (mmi / "final.mdl").unlink()
-    (mmi / "final.mdl").symlink_to("8.mdl")
-    assert audit(run, updates=8)["updates"] == 8
+    (mmi / "final.mdl").symlink_to(f"{count}.mdl")
+    assert audit(run, updates=count)["updates"] == count
     with pytest.raises(ValueError, match="update count"):
         audit(run)
 

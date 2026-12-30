@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import kaldi_setup, small_acoustic
+from . import kaldi_setup, small_acoustic, small_mmi_audit
 
 SCRIPT = Path(__file__).with_name("kaldi_mmi.sh")
 GRAPH = "variants/en/deep/expand/exp/sat"
@@ -137,11 +137,10 @@ def prepare(base, work, lang="en"):
 
 
 def recipe(text, lang="en", *, updates=4):
-    """Keep denominator search fixed when comparing four and eight EBW updates."""
+    """Keep denominator search fixed across successive blocks of four EBW updates."""
     old = "--beam 10 --lattice-beam 5 --max-active 2500"
     steps = "--boost 0.05 --num-iters 4"
-    if updates not in (4, 8):
-        raise ValueError("Expected four or eight MMI updates")
+    small_mmi_audit.check_updates(updates)
     if text.count(old) != 1 or text.count(steps) != 1:
         raise ValueError("Unexpected MMI recipe")
     opts = (
@@ -253,19 +252,18 @@ def packed(work, original_sat, lang="en"):
 
 
 def main():
-    from .small_mmi_audit import audit
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="Fresh training directory, e.g. runs/hl-mmi/en")
     parser.add_argument("--lang", choices=("en", "zh"), default="en")
     parser.add_argument("--jobs", type=int, default=9, help="Maximum parallel recipe jobs")
-    parser.add_argument("--updates", type=int, choices=(4, 8), default=4)
+    parser.add_argument("--updates", type=int, choices=small_mmi_audit.UPDATE_COUNTS, default=4)
     parser.add_argument("--export-only", action="store_true", help="Use a completed training run")
     args = parser.parse_args()
     work = args.work.resolve()
     if not args.export_only:
         fit(kaldi_setup.BASE, work, args.jobs, args.lang, updates=args.updates)
-    print("MMI training coverage", audit(work, updates=args.updates), flush=True)
+    counts = small_mmi_audit.audit(work, updates=args.updates)
+    print("MMI training coverage", counts, flush=True)
     data = export(kaldi_setup.BASE, work, args.lang)
     print(work / f"{args.lang}.sat", len(data), "bytes")
 
