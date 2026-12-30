@@ -82,6 +82,7 @@ def test_development_replay(variant, lang, n, previous, isolated, offline):
             (6786, 99050, 12382, 11347),
         ),
         ("mmi", "en", 2620, 52576, 6601, 4934, 4839, (40, 0, 0), (2230, 44501, 4189, 4092)),
+        ("context", "en", 2620, 52576, 6601, 4804, 4716, (40, 0, 0), (2230, 44501, 4068, 3992)),
     ],
 )
 def test_full_adapted_results(variant, lang, clips, n, previous, isolated, offline, speakers, new):
@@ -120,6 +121,7 @@ def test_full_adapted_results(variant, lang, clips, n, previous, isolated, offli
     [
         ("base-vocab", "adapted", "en", 52576, (5819, 5452, (33, 2, 5)), (5721, 5357, (33, 3, 4))),
         ("adapted", "mmi", "en", 52576, (5452, 4934, (38, 1, 1)), (5357, 4839, (38, 0, 2))),
+        ("mmi", "context", "en", 52576, (4934, 4804, (33, 1, 6)), (4839, 4716, (29, 4, 7))),
     ],
 )
 def test_successive_versions_keep_every_partition(before, after, lang, n, solo, batch):
