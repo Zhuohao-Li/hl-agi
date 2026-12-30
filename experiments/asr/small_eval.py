@@ -6,6 +6,8 @@ Use --split validation to check a second development sample without a full-size 
 Use --stage decode --work DIR to run the acoustic search first. --stage score
 can then use new language tables, after verifying input and result file digests.
 Use --per-wav on isolated English to match the feature extraction of separate listen calls.
+Use --package APP to check the release key and decoder sources, select the packaged
+Mandarin mode and record the file digest and total bytes alongside the scores.
 The decoder receives no references, corpus IDs, old lattices or original model files.
 """
 
@@ -17,6 +19,7 @@ from contextlib import contextmanager
 from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 from . import (
     kaldi_audit,
@@ -409,10 +412,43 @@ def _write_csv(path, rows):
         csvfile.replace(path)
 
 
+def _release(app, base, lang, sessions, blend):
+    """Bind an evaluation to the same program and acoustic branches as listen."""
+    from . import small_run
+
+    base = base.resolve()
+    key, *flags = (base.parent / ".ready").read_text().split()
+    if base.name != "kaldi" or lang not in flags or key != small_run._key(app):
+        raise ValueError("Wrong package or language in evaluation workspace")
+    with ZipFile(app) as archive:
+        names = set(archive.namelist())
+        single = "zh_graph/single" in names
+        if lang == "zh" and (
+            single != ("single-zh" in flags) or single == ("acoustic/tree.sat" in names)
+        ):
+            raise ValueError("Inconsistent Mandarin model selection")
+        # The evaluation harness imports local Python modules. Reject a stale
+        # scorer even if the caller has supplied a valid old package and cache.
+        for name in sorted(names):
+            if (
+                name.startswith("experiments/asr/kaldi_")
+                and name.endswith(".py")
+                and archive.read(name) != (HERE / Path(name).name).read_bytes()
+            ):
+                raise ValueError(f"Different decoder source in package: {name}")
+    use_both = lang == "zh" and not single and not sessions
+    if blend and not use_both:
+        raise ValueError("--blend is incompatible with the packaged listening mode")
+    return use_both, {"package_sha256": key, "package_bytes": small_run.sizes(app).total()}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("lang", choices=PRIMARY)
     p.add_argument("--base", type=Path, required=True, help="Restored kaldi directory")
+    p.add_argument(
+        "--package", type=Path, help="Match the prepared zipapp and record its digest and size"
+    )
     p.add_argument("--split", choices=SPLITS, default="confirm")
     p.add_argument("--blend", action="store_true", help="Use both Mandarin acoustic models")
     p.add_argument("--sessions", action="store_true", help="Offline batch adaptation per speaker")
@@ -438,6 +474,13 @@ def main():
         or args.histogram.resolve() == args.output.resolve()
     ):
         p.error("--histogram needs a separate file for official scoring")
+    release = {}
+    if args.package is not None:
+        if any(p and p.resolve() == args.package.resolve() for p in (args.output, args.histogram)):
+            p.error("Use separate files for the package and scores")
+        args.blend, release = _release(
+            args.package, args.base, args.lang, args.sessions, args.blend
+        )
     if args.output is not None:
         args.output.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory(dir=args.output.parent if args.output else None) as tmp:
@@ -457,6 +500,8 @@ def main():
         if hyps is None:
             print(f"Recorded {args.lang} {args.split} decode in {work}")
             return
+        if release and _digest(args.package) != release["package_sha256"]:
+            raise ValueError("The evaluated package was replaced during recognition")
         histogram = Counter() if args.histogram is not None else None
         rows = score(args.lang, args.split, hyps, histogram=histogram)
         if args.sessions:
@@ -465,11 +510,15 @@ def main():
         if args.per_wav:
             for row in rows:
                 row["features"] = "per-wav"
+        for row in rows:
+            row.update(release)
         if histogram is not None:
             counts, exact, mean = _distribution(histogram, args.lang, args.sessions)
             if args.per_wav:
                 for row in counts:
                     row["features"] = "per-wav"
+            for row in counts:
+                row.update(release)
             _write_csv(args.histogram, counts)
             print(f"Exact transcripts {exact}/{len(hyps)}, unweighted mean error rate {mean:.4%}")
         _write_csv(args.output, rows)

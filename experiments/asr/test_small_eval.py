@@ -403,3 +403,42 @@ def test_first_pass_checksums_and_basis_invalidation(tmp_path, monkeypatch):
     (basis.parent / "HCLG.fst").write_bytes(b"other")
     with pytest.raises(ValueError, match="feature mismatch"):
         bench.recognize(base, lang, split, tmp_path / "bad2", nj=1, first_pass=old, stage="decode")
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_package_matches_cache_code_and_listen_mode(tmp_path, single):
+    from zipfile import ZipFile
+
+    from experiments.asr import small_run
+
+    app = tmp_path / "test.pyz"
+    base = tmp_path / "kaldi"
+    base.mkdir()
+    ready = tmp_path / ".ready"
+    marker = "zh_graph/single" if single else "acoustic/tree.sat"
+    with ZipFile(app, "w") as z:
+        z.writestr(marker, b"")
+        z.writestr("experiments/asr/kaldi_decode.py", (bench.HERE / "kaldi_decode.py").read_bytes())
+    key = small_run._key(app)
+    flags = "en zh single-zh" if single else "en zh"
+    ready.write_text(f"{key} {flags}\n")
+    expected = {"package_sha256": key, "package_bytes": app.stat().st_size}
+    assert bench._release(app, base, "zh", False, False) == (not single, expected)
+    assert bench._release(app, base, "zh", True, False) == (False, expected)
+    assert bench._release(app, base, "en", False, False) == (False, expected)
+    with pytest.raises(ValueError, match="--blend"):
+        bench._release(app, base, "zh", True, True)
+    ready.write_text(f"{key} en\n")
+    with pytest.raises(ValueError, match="Wrong package"):
+        bench._release(app, base, "zh", False, False)
+    ready.write_text(f"{key} zh" + ("" if single else " single-zh"))
+    with pytest.raises(ValueError, match="Inconsistent Mandarin"):
+        bench._release(app, base, "zh", False, False)
+    with ZipFile(app, "w") as z:
+        z.writestr(marker, b"")
+        z.writestr("experiments/asr/kaldi_decode.py", b"different")
+    with pytest.raises(ValueError, match="Wrong package"):
+        bench._release(app, base, "zh", False, False)
+    ready.write_text(f"{small_run._key(app)} {flags}\n")
+    with pytest.raises(ValueError, match="Different decoder source"):
+        bench._release(app, base, "zh", False, False)
