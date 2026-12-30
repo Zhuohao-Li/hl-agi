@@ -60,3 +60,29 @@ done
 ```
 
 源录音及模型不提交到 Git。每种语言的全集 CSV 按自然说话人和样本分区存储计数。盲测 CSV 仅记录原始 ID、参考单位数和新旧系统错误数。与第三方报告比较时，须核对训练语料、转写规范化和是否允许同一说话人的多句共享统计。
+
+## 补充实验 · 前两句能否帮助下一句
+
+完整测试时没有使用会话历史。英文全集计分后，另外固定了[会话抽样方案](https://github.com/Zhuohao-Li/hl-agi/commit/0e2c067)，沿用确认集的短会话规则。只从各自的 `new` 分区抽取，同一说话人的录音按原始 ID 字典序排列。每三句组成一组，忽略不满三句的尾部，在全部完整组中等距选择 8 组。分组模拟同一人的连续输入，并不表示语料记录了真实对话。
+
+| 同一份单路模型 | 独立解码 | 有历史 | 改善 / 持平 / 退步的人数 |
+| --- | ---: | ---: | ---: |
+| [英文 960 句](kaldi-sessions-en.csv) | 2,386 / 20,545 · 11.61% | 2,244 / 20,545 · 10.92% | 26 / 5 / 9 |
+| [普通话 480 句](kaldi-sessions-zh.csv) | 1,401 / 7,020 · 19.96% | 1,109 / 7,020 · 15.80% | 19 / 1 / 0 |
+
+两个条件都只用主路最终格和四元重排，逆声学尺度为 18。每次只给到当前录音，历史条件再给同组已经出现的一两段音频，用来更新倒谱均值和两轮说话人变换。训练转写、未来录音和用户纠正都没有进入这一步。首句 480 对逐词或逐字一致。英文第二句少错 48 词，第三句少错 94 词。普通话分别少错 130 字、162 字。按说话人重抽样的降幅区间为英文 0.39 至 1.00、普通话 2.75 至 5.76 个百分点。这些样本属于已有测试集，解码设置也与主表不同，应当只比较同一行的两个条件。
+
+第一次把不同会话放在同一个解码进程内，部分组的首句不一致，校验失败，未计分。Kaldi 在同一进程内复用解码器，哈希表扩容会保留，可能影响后续搜索次序。修正后每一组三句分别启动两套独立进程，保留原抽样和首句校验。正式全集使用固定分片，适配统计逐句独立，切换分片数仍可能改变搜索细节。
+
+```sh
+set -e
+.venv/bin/python -m experiments.asr.kaldi_sessions en --nj 8 > runs/official/sessions-en.csv
+.venv/bin/python -m experiments.asr.kaldi_sessions zh --nj 4 > runs/official/sessions-zh.csv
+for lang in en zh; do
+  .venv/bin/python -m experiments.asr.kaldi_impact "$lang" isolated history "runs/official/sessions-$lang.csv"
+done
+.venv/bin/python -I runs/scale/asr.pyz causal en current.wav --history older.wav recent.wav --system deep --fourgram
+.venv/bin/python -I runs/scale/asr.pyz causal zh current.wav --history older.wav recent.wav --system context --fourgram
+```
+
+历史录音按时间先后传入。该接口在拿到一整句后识别，不保存用户录音，也不会自动学会从未出现过的新词或方言。
