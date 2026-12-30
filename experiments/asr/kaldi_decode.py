@@ -35,6 +35,8 @@ def decode(
     reuse=False,
     mmi=False,
     min_count=None,
+    first_pass=False,
+    basis=False,
 ):
     """Return the path to hyp.txt. With reuse, only the lattices and path.sh are needed."""
     root = Path(root)
@@ -45,6 +47,10 @@ def decode(
         raise ValueError("Expected positive nj and lmwt and a finite word insertion penalty")
     if mmi and (not sat or reuse):
         raise ValueError("A new SAT decode is required to apply the MMI model")
+    if (basis or first_pass) and (not sat or reuse):
+        raise ValueError("Speaker adaptation requires a new SAT decode")
+    if basis and min_count is not None:
+        raise ValueError("The basis estimator sets its own frame count")
     if min_count is not None and (type(min_count) is not int or min_count <= 0 or not sat or reuse):
         raise ValueError("A positive integer frame count requires a new SAT decode")
     base = Path("exp") / model
@@ -52,6 +58,12 @@ def decode(
     if not reuse:
         script = "steps/decode_fmllr.sh" if sat else "steps/decode.sh"
         command = [script]
+        if basis:
+            from . import small_adapt
+
+            if not (root / base / f"graph_{lm}/basis.mat").is_file():
+                raise FileNotFoundError("Missing speaker basis")
+            command = ["bash", "-c", small_adapt.recipe((root / script).read_text()), script]
         if min_count is not None:
             # Kaldi's recipe exposes the transform type but not the frame threshold.
             # Pass an in-memory copy to bash so concurrent jobs keep their own defaults.
@@ -63,6 +75,8 @@ def decode(
             command = ["bash", "-c", source, script]
         options = ["--skip-scoring", "true", "--cmd", "run.pl", "--nj", str(nj)]
         options += ["--beam", "13", "--lattice-beam", "7"]
+        if first_pass:
+            options += ["--si-dir", str(out) + ".si"]
         if mmi:
             # Keep the Gaussian correspondences of the alignment and adaptation models.
             options += ["--final-model", "exp/mmi/final.mdl"]

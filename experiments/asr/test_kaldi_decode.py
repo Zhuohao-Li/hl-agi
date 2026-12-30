@@ -107,3 +107,26 @@ def test_mmi_only_replaces_final_acoustics(recipe):
     options = (root / "options").read_text()
     assert "--final-model exp/mmi/final.mdl" in options
     assert "--adapt-model" not in options and "--alignment-model" not in options
+
+
+def test_reestimate_speaker_from_saved_first_pass(recipe, monkeypatch):
+    from experiments.asr import small_adapt
+
+    root, _ = recipe
+    script = root / "steps/decode_fmllr.sh"
+    script.parent.mkdir()
+    script.write_text("original")
+    monkeypatch.setattr(small_adapt, "recipe", lambda src: 'echo "$*" > options')
+    args = root, "tri1", "tg", "dev"
+    with pytest.raises(FileNotFoundError, match="speaker basis"):
+        decode(*args, sat=True, basis=True)
+    basis = root / "exp/tri1/graph_tg/basis.mat"
+    basis.parent.mkdir()
+    basis.touch()
+    decode(*args, sat=True, nj=2, basis=True, first_pass=True)
+    assert "--si-dir exp/tri1/decode_tg_dev.si" in (root / "options").read_text()
+    assert script.read_text() == "original"
+    with pytest.raises(ValueError, match="new SAT"):
+        decode(*args, first_pass=True)
+    with pytest.raises(ValueError, match="frame count"):
+        decode(*args, sat=True, basis=True, min_count=20)
