@@ -46,6 +46,50 @@ def setup(tmp_path, lang, monkeypatch):
     return base, lang, "confirm", tmp_path / "work"
 
 
+def test_calibration_replays_only_checked_anonymous_practice_lattices(tmp_path, monkeypatch):
+    from experiments.asr import kaldi_calibration_fit as calibration
+    from experiments.asr import kaldi_clean_dev
+
+    base, lang, _, work = setup(tmp_path, "en", monkeypatch)
+    development = tmp_path / "dev"
+    data = development / "practice/data/practice"
+    shutil.copytree(bench.BASE / "en/data/confirm", data)
+    monkeypatch.setitem(kaldi_clean_dev.SPLITS, "practice", (1, 1))
+    model = base / bench.PRIMARY[lang]
+    for name in ("lang_books", "lang_fourgram"):
+        (model / "data" / name).mkdir(parents=True)
+
+    def search(root, fit, graph, split, *, sat, nj):
+        assert split == "practice"
+        for suffix in ("", ".si"):
+            folder = root / f"exp/sat/decode_direct_practice{suffix}"
+            folder.mkdir()
+            for name in ("lat.1.gz", "num_jobs", "trans.1"):
+                (folder / name).write_text("1\n")
+
+    def rescore(root, split, *, fourgram):
+        assert split == "practice" and fourgram
+        assert (root / "data/lang_fourgram").samefile(model / "data/lang_fourgram")
+        assert not (root / "data/practice/text").exists()
+        (root / "exp/sat/decode_fourgram_practice").mkdir()
+
+    def learn(inputs, *, practice):
+        ((root, split, labels),) = inputs
+        assert labels == data and split == "practice" and practice
+        assert (root / "exp/sat/decode_fourgram_practice").exists()
+        return (1, 2, 3)
+
+    monkeypatch.setattr(bench.kaldi_decode, "decode", search)
+    monkeypatch.setattr(bench.kaldi_full, "rescore", rescore)
+    monkeypatch.setattr(calibration, "fit", learn)
+    bench._search(base, data, lang, "practice", work, 1, "decode")
+    assert calibration.from_search(base, development, work) == (1, 2, 3)
+    assert not (work / "primary/exp/sat/decode_fourgram_practice").exists()
+    (work / "primary/exp/sat/decode_direct_practice/lat.1.gz").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="lattices"):
+        calibration.from_search(base, development, work)
+
+
 def test_english_new_language_table_can_reuse_only_matching_search(tmp_path, monkeypatch):
     base, lang, split, work = setup(tmp_path, "en", monkeypatch)
     bench.recognize(base, lang, split, work, nj=1, stage="decode")

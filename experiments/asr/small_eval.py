@@ -11,6 +11,7 @@ The decoder receives no references, corpus IDs, old lattices or original model f
 import argparse
 import csv
 import json
+from contextlib import contextmanager
 from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -84,7 +85,8 @@ def _stage(model, root, data, split):
     kaldi_scale_decode.inputs(data, root / "data" / split)
 
 
-def _predict(base, models, data, lang, split, work):
+@contextmanager
+def rescoring(models, data, lang, split, work):
     # Rescoring can be repeated without reusing a language table or rewriting the first pass.
     with TemporaryDirectory(dir=work) as tmp:
         for role, model in models.items():
@@ -97,12 +99,17 @@ def _predict(base, models, data, lang, split, work):
                 ("data/lang_books", "data/lang_fourgram") if lang == "en" else (kaldi_charlm.OLD,)
             ):
                 kaldi_refresh.link(model / name, root / name)
-        primary = Path(tmp) / "primary"
+        yield Path(tmp)
+
+
+def _predict(base, models, data, lang, split, work):
+    with rescoring(models, data, lang, split, work) as tmp:
+        primary = tmp / "primary"
         if lang == "en":
             return kaldi_full.gated(primary, split)
         cache = base.parent / "asr/kaldi_charlm"
         if "secondary" in models:
-            return kaldi_charlm.blend(primary, Path(tmp) / "secondary", split, cache)
+            return kaldi_charlm.blend(primary, tmp / "secondary", split, cache)
         return kaldi_charlm.predict(primary, split, cache)
 
 
@@ -197,6 +204,23 @@ def recognize(
     return _search(base, data, lang, split, work, nj, stage, blend, sessions, first_pass)
 
 
+def _record(models, data, lang, split, nj, sessions):
+    record = {"lang": lang, "split": split, **_inputs(models, data, nj)}
+    if sessions:
+        record["protocol"] = "offline-speaker"
+    if bases := _bases(models, sessions):
+        record["basis"] = bases
+    return record
+
+
+def verify_search(models, data, lang, split, work, nj, *, sessions=False):
+    """Check the same inputs, adaptation and both passes for scoring and calibration."""
+    record = _record(models, data, lang, split, nj, sessions)
+    record["results"] = _outputs(work, models, split, nj)
+    if json.loads((work / "decode.json").read_text()) != record:
+        raise ValueError("Changed models, features or lattices. Rerun the acoustic decode")
+
+
 def _search(base, data, lang, split, work, nj, stage, blend=False, sessions=False, first_pass=None):
     """Share the reference-free search and provenance checks with dev-clean."""
     models = {"primary": base / PRIMARY[lang]}
@@ -205,12 +229,9 @@ def _search(base, data, lang, split, work, nj, stage, blend=False, sessions=Fals
     stamp = work / "decode.json"
     if sessions:
         data = _session_data(models["primary"], data, lang, work, reuse=stage == "score")
-    record = {"lang": lang, "split": split, **_inputs(models, data, nj)}
-    if sessions:
-        record["protocol"] = "offline-speaker"
-    if bases := _bases(models, sessions):
-        record["basis"] = bases
     if stage != "score":
+        record = _record(models, data, lang, split, nj, sessions)
+        bases = record.get("basis", {})
         for role, model in models.items():
             root = work / role
             _stage(model, root, data, split)
@@ -229,9 +250,7 @@ def _search(base, data, lang, split, work, nj, stage, blend=False, sessions=Fals
         if stage == "decode":
             return None
     else:
-        record["results"] = _outputs(work, models, split, nj)
-        if json.loads(stamp.read_text()) != record:
-            raise ValueError("Changed models, features or lattices. Rerun the acoustic decode")
+        verify_search(models, data, lang, split, work, nj, sessions=sessions)
     return _predict(base, models, data, lang, split, work)
 
 

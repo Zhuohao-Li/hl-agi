@@ -1,6 +1,7 @@
 """Fit the optional compact English lattice correction on labeled development data.
 
-Run after kaldi_full.gated. Supply --input ROOT SPLIT DATA once per disjoint
+After kaldi_clean_eval --stage decode use --from-search BASE DEVELOPMENT WORK.
+Alternatively, after kaldi_full.gated supply --input ROOT SPLIT DATA once per disjoint
 calibration split. DATA contains text and id_map.tsv. The command requires
 the complete practice set, either merged or in its original partitions.
 The first seventeen coefficients go in kaldi_calibration.WEIGHTS.
@@ -164,13 +165,30 @@ def fit(inputs, *, practice=False):
     return tuple((weights * 2.5).round(6).tolist())
 
 
+def from_search(base, development, work):
+    """Rebuild the practice four-gram lattice without leaving labels in the search cache."""
+    from . import kaldi_clean_dev, kaldi_clean_eval, small_eval
+
+    split = "practice"
+    data = Path(development).resolve() / split / "data" / split
+    work = Path(work).resolve()
+    kaldi_clean_eval.check_speakers(data, kaldi_clean_dev.SPLITS[split][0])
+    models = {"primary": Path(base).resolve() / small_eval.PRIMARY["en"]}
+    nj = int((work / "primary/exp/sat/decode_direct_practice/num_jobs").read_text())
+    small_eval.verify_search(models, data, "en", split, work, nj)
+    with small_eval.rescoring(models, data, "en", split, work) as tmp:
+        root = tmp / "primary"
+        kaldi_full.rescore(root, split, fourgram=True)
+        return fit([(root, split, data)], practice=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--input", nargs=3, action="append", required=True, metavar=("ROOT", "SPLIT", "DATA")
-    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", nargs=3, action="append", metavar=("ROOT", "SPLIT", "DATA"))
+    source.add_argument("--from-search", nargs=3, metavar=("BASE", "DEVELOPMENT", "WORK"))
     args = parser.parse_args(argv)
-    coeff = fit(args.input, practice=True)
+    coeff = from_search(*args.from_search) if args.from_search else fit(args.input, practice=True)
     print("WEIGHTS =", coeff[:-1])
     print("Sequence risk coefficient (fit only)", coeff[-1])
 
