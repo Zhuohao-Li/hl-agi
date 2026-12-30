@@ -1,5 +1,6 @@
 import gzip
 import hashlib
+import shutil
 import struct
 import subprocess
 
@@ -75,6 +76,30 @@ def test_existing_ids_and_backoff_match_new_grammar(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="base vocabulary"):
         lex.unpack(tmp_path, root)
+
+
+def test_word_pairs_bind_to_both_lexicon_and_quantized_lm(tmp_path, monkeypatch):
+    seed = _fixture(tmp_path, monkeypatch)
+    archive = tmp_path / "pairs.gz"
+    with gzip.open(archive, "wt") as stream:
+        stream.write("\\1-grams:\n-2 KAT\n-1 CAT\n\\2-grams:\n-0.5 CAT KAT\n\\3-grams:\n")
+    compact = tmp_path / "packed"
+    small_en.pack(seed, compact, coverage=True)
+    graph = seed / "data/lang_books"
+    lex.pack_pairs(archive, tmp_path, compact, graph / "words.txt", amount=1)
+    root = tmp_path / "restored"
+    shutil.copytree(graph, root / "data/lang_books")
+    lm = small_en.unpack(compact, root, None) / "G.carpa"
+    expected = lm.read_bytes()
+    lm.write_bytes(expected + b"x")
+    with pytest.raises(ValueError, match="Wrong context"):
+        lex.unpack(tmp_path, root)
+    lm.write_bytes(expected)
+    lex.unpack(tmp_path, root)
+    _, data, addr = small_en._read(lm)
+    _, ids, logp, _ = small_en._children(data, addr[[2]])
+    assert ids.tolist() == [2, 5, 6]
+    assert logp.tolist() == [-2, -1, -1.25]
 
 
 def test_refuse_unverified_dictionary_and_insufficient_vocabulary(tmp_path, monkeypatch):

@@ -242,3 +242,8 @@ def test_mandarin_refinement_applies_to_both_chinese_bases_only(tmp_path, monkey
     for name in ("zh", "tree"):
         graph = work / "kaldi" / small_run.ROOTS[name] / "exp/sat/graph_direct"
         assert (graph / "refine").is_file() and (graph / "basis.mat").is_file()
+
+
+def test_extra_word_context_requires_expanded_english_lexicon(tmp_path):
+    with pytest.raises(ValueError, match="requires --lexicon"):
+        small_bundle.build(tmp_path / "bad.pyz", 100, word_pairs=True)

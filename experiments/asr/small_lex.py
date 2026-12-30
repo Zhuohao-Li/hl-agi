@@ -14,6 +14,8 @@ import math
 import struct
 from collections import Counter
 from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -22,6 +24,7 @@ from . import small_en, small_graph_en
 URL = "https://www.openslr.org/resources/11/librispeech-lexicon.txt"
 SHA256 = "d722bc29908cd338ae738edd70f61826a6fca29aaa704a9493f0006773f79d71"
 NAME = "rare.xz"
+PAIRS = "context.xz"
 
 
 def _table(path):
@@ -160,29 +163,72 @@ def _carpa(path, start, costs):
     tmp.replace(path)
 
 
-def unpack(source, root):
-    """Apply only to a private restored cache before compiling HCLG."""
-    graph = root / "data/lang_books"
-    lm = root / "data/lang_fourgram"
+def _extension(source, labels):
     data = BytesIO(lzma.decompress((source / NAME).read_bytes()))
-    digest = hashlib.sha256((graph / "words.txt").read_bytes()).digest()
-    if data.read(36) != b"LEX1" + digest or not (graph / "words.txt").samefile(lm / "words.txt"):
+    digest = hashlib.sha256(labels.read_bytes()).digest()
+    if data.read(36) != b"LEX1" + digest:
         raise ValueError("Wrong base vocabulary")
     limit, n, length = struct.unpack("<III", data.read(12))
     costs = np.frombuffer(data.read(n), "u1").astype("<f4") / 8
     names = data.read(length).decode().splitlines()
-    words = _table(graph / "words.txt")
+    words = _table(labels)
     start = len(words)
     words.update({word: start + i for i, word in enumerate(names)})
     if not 0 < n == len(names) == len(words) - start or not 0 < limit < 256:
         raise ValueError("Bad expansion size or duplicate labels")
+    return words, costs, limit, data.read()
+
+
+def _binding(source, lm):
+    """Bind the extra graph costs to both the word order and quantized language model."""
+    with lm.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256")
+    digest.update((source / NAME).read_bytes())
+    return b"CTX1" + digest.digest()
+
+
+def pack_pairs(archive, source, compact, labels, *, amount=429431):
+    """Rank against the actual restored language model, before extending it."""
+    from . import small_context
+
+    words, costs, _, _ = _extension(source, labels)
+    with TemporaryDirectory(dir=source.parent) as tmp:
+        root = Path(tmp)
+        scratch = root / "data/lang_books/words.txt"
+        scratch.parent.mkdir(parents=True)
+        scratch.write_bytes(labels.read_bytes())
+        lm = small_en.unpack(compact, root, None) / "G.carpa"
+        pairs = small_context.pack(archive, lm, words, costs, amount=amount)
+        (source / PAIRS).write_bytes(_binding(source, lm) + pairs)
+
+
+def unpack(source, root):
+    """Apply only to a private restored cache before compiling HCLG."""
+    graph = root / "data/lang_books"
+    lm = root / "data/lang_fourgram"
+    if not (graph / "words.txt").samefile(lm / "words.txt"):
+        raise ValueError("Wrong base vocabulary")
+    words, costs, limit, symbols = _extension(source, graph / "words.txt")
+    start = len(words) - len(costs)
     phones = _table(graph / "phones.txt")
     first = phones["#0"]
     phones = {key: i for key, i in phones.items() if i < first}
     phones.update({f"#{i}": first + i for i in range(limit + 1)})
-    lexicon = _lexicon(data.read(), words, phones)
+    lexicon = _lexicon(symbols, words, phones)
     grammar = _grammar((graph / "G.fst").read_bytes(), start, costs)
-    _carpa(lm / "G.carpa", start, costs)
+    path = lm / "G.carpa"
+    if (source / PAIRS).is_file():
+        from . import small_context
+
+        binding = _binding(source, path)
+        payload = (source / PAIRS).read_bytes()
+        if not payload.startswith(binding):
+            raise ValueError("Wrong context vocabulary or language model")
+        tmp = path.with_suffix(".expanded")
+        small_context.restore(path, tmp, costs, payload[len(binding) :])
+        tmp.replace(path)
+    else:
+        _carpa(path, start, costs)
     (graph / "G.fst").write_bytes(grammar)
     (graph / "L_disambig.fst").write_bytes(lexicon)
     (graph / "phones/disambig.int").write_text("".join(f"{i}\n" for i in range(first, len(phones))))

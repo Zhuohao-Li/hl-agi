@@ -13,6 +13,7 @@ MODULES = (
     "kaldi_lm",
     "small_acoustic",
     "small_adapt",
+    "small_context",
     "small_en",
     "small_graph",
     "small_graph_en",
@@ -52,12 +53,22 @@ def _pack_speaker(assets, name):
 
 
 def build(
-    output, english_bytes, *, adapted=True, lexicon=None, mmi=None, mmi_zh=None, refine_zh=False
+    output,
+    english_bytes,
+    *,
+    adapted=True,
+    lexicon=None,
+    mmi=None,
+    mmi_zh=None,
+    refine_zh=False,
+    word_pairs=False,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
     if refine_zh and not adapted:
         raise ValueError("--refine-zh requires speaker bases")
+    if word_pairs and lexicon is None:
+        raise ValueError("--word-pairs requires --lexicon")
     if output.suffix != ".pyz" or output.is_symlink():
         raise ValueError("Choose a regular .pyz output")
     output.parent.mkdir(exist_ok=True, parents=True)
@@ -91,6 +102,15 @@ def build(
                         lexicon,
                         assets / "en_graph",
                     )
+                    if word_pairs:
+                        from . import kaldi_full
+
+                        small_lex.pack_pairs(
+                            kaldi_full.FOURGRAM,
+                            assets / "en_graph",
+                            assets / "en_lm",
+                            root / "data/lang_books/words.txt",
+                        )
             else:
                 codec.pack(root, assets / "zh_lm", budget=15_000_000)
         app = Path(tmp) / "model.pyz"
@@ -112,6 +132,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--refine-zh", action="store_true", help="Re-estimate both Mandarin short-clip transforms"
     )
+    parser.add_argument(
+        "--word-pairs", action="store_true", help="Score common contexts of new English words"
+    )
     args = parser.parse_args()
     sizes = build(
         args.output,
@@ -121,5 +144,6 @@ if __name__ == "__main__":
         mmi=args.mmi,
         mmi_zh=args.mmi_zh,
         refine_zh=args.refine_zh,
+        word_pairs=args.word_pairs,
     )
     print(dict(sizes), sizes.total(), "bytes")
