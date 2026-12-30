@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from . import (
+    kaldi_charlm,
     kaldi_compare,
     kaldi_context,
     kaldi_decode,
@@ -17,6 +18,7 @@ from . import (
     kaldi_fusion,
     kaldi_gate,
     kaldi_large,
+    kaldi_mandarin,
     kaldi_mbr,
     kaldi_news,
     kaldi_recipe,
@@ -31,7 +33,18 @@ from .kaldi_setup import BASE
 _UTT = "speaker-000001"
 _MODES = {
     "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled", "expanded"),
-    "zh": ("lm3", "words", "dense", "direct", "hl", "ensemble", "scaled", "gated", "news"),
+    "zh": (
+        "lm3",
+        "words",
+        "dense",
+        "direct",
+        "hl",
+        "ensemble",
+        "scaled",
+        "gated",
+        "news",
+        "charlm",
+    ),
 }
 
 
@@ -80,7 +93,11 @@ def _stage(work, source, wav, lm):
 def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None):
     _stage(work, source, wav, "direct")
     kaldi_recipe.features(work, lang, "listen", 1)
-    kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
+    options = {"min_count": kaldi_mandarin.MIN_COUNT} if mode == "charlm" else {}
+    kaldi_decode.decode(work, "sat", "direct", "listen", sat=True, **options)
+    if mode == "charlm":
+        (work / kaldi_charlm.OLD).symlink_to((source / kaldi_charlm.OLD).resolve(strict=True))
+        return kaldi_charlm.predict(work, "listen")
     if mode == "gated":
         return kaldi_gate.predict(work, "listen")
     if mode == "news":
@@ -133,15 +150,20 @@ def _heuristic(work, source, lang, wav):
     return kaldi_fusion.predict(work, "listen")
 
 
-def transcribe(lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, temperature=1):
+def transcribe(
+    lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, temperature=1, system=None
+):
     """Decode WAV without creating a transcript or a decode directory in the trained recipe."""
     if lm not in _MODES.get(lang, ()):
         raise ValueError(f"Unsupported language and recognizer combination {lang!r}, {lm!r}")
+    selectable = {"charlm": kaldi_mandarin.SYSTEMS, "expanded": ("scale", "wide", "deep")}
+    if system is not None and system not in selectable.get(lm, ()):
+        raise ValueError("Unsupported acoustic model for this recognizer")
     if not all(map(math.isfinite, (lmwt, wip, temperature))) or lmwt <= 0 or temperature <= 0:
         raise ValueError("Expected positive finite lmwt and temperature, and finite wip")
     if not mbr and temperature != 1:
         raise ValueError("--temperature requires --mbr")
-    if lm in ("hl", "ensemble", "scaled", "gated", "news", "expanded") and (
+    if lm in ("hl", "ensemble", "scaled", "gated", "news", *selectable) and (
         mbr or lmwt != 12 or wip != 0
     ):
         raise ValueError("Combined systems use fixed decoder settings")
@@ -150,10 +172,11 @@ def transcribe(lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, tem
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
         if lm == "expanded":
-            source = Path(base) / "variants/en/expand"
+            variant = system if system and system != "scale" else ""
+            source = Path(base) / "variants/en" / variant / "expand"
             rows = _ensemble(work, source, lang, wav, mode=lm, voxforge=Path(base) / "voxforge")
-        elif lm in ("scaled", "gated", "news"):
-            source = Path(base) / kaldi_scaled.SYSTEM[lang] / lang
+        elif lm in ("scaled", "gated", "news", "charlm"):
+            source = Path(base) / (system or kaldi_scaled.SYSTEM[lang]) / lang
             rows = _ensemble(work, source, lang, wav, mode=lm)
         elif lm == "ensemble":
             rows = _ensemble(work, Path(base) / lang, lang, wav)
@@ -183,6 +206,7 @@ def main():
     parser.add_argument("lang", choices=("zh", "en"))
     parser.add_argument("wav", type=Path)
     parser.add_argument("--base", type=Path, default=BASE)
+    parser.add_argument("--system", help="Acoustic fit for charlm or expanded (default scale)")
     parser.add_argument(
         "--lm",
         choices=sorted(set().union(*_MODES.values())),
