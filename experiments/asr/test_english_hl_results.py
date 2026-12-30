@@ -53,6 +53,7 @@ def test_english_basis_and_reranking_share_the_same_control():
             ("single", 660, 172, 8.8391),
             ("curve_fast", 648, 174, 8.6043),
             ("curve_single", 644, 177, 8.5863),
+            ("previous", 643, 176, 8.5822),
         ),
     )
 
@@ -81,6 +82,7 @@ def test_selection_compares_the_same_policies_on_other_recordings():
             ("single", 936, 247, 8.0829),
             ("curve_fast", 927, 246, 7.9570),
             ("curve_single", 925, 250, 7.9739),
+            ("previous", 916, 256, 7.9124),
         ),
     )
     gains = Counter()
@@ -88,3 +90,10 @@ def test_selection_compares_the_same_policies_on_other_recordings():
         gains[row["id"].split("-")[0]] += int(row["extended"]) - int(row["curve_single"])
     assert (len(gains), sum(gains.values())) == (40, 23)
     assert [sum(g > 0 for g in gains.values()), sum(g < 0 for g in gains.values())] == [17, 15]
+    short = [r for r in probe + rows if int(r["reference"]) <= 10]
+    assert len(short) == 272
+    assert [sum(int(r[k]) for r in short) for k in ("reference", "curve_single", "previous")] == [
+        1871,
+        173,
+        173,
+    ]
