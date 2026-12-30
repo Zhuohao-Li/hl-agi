@@ -126,7 +126,9 @@ def _visit_adjustment(states, address, bow, freq, weight):
     return np.where(n > 0, weight * (proxy - freq), 0)
 
 
-def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False):
+def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False, predictive=False):
+    coverage = coverage or predictive
+    entropy = entropy or predictive
     bos, eos = _INFO.unpack(info)[1:4:2]
     uni = np.where(address >= 0, states[address], 0).view("f4")
     words = np.flatnonzero(address >= 0).astype("u2")
@@ -134,14 +136,18 @@ def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False):
     freq = uni[words]
     blob = info + struct.pack("<I", len(uni)) + _encode(words, freq, blocksort=coverage or entropy)
     if entropy:
-        levels = [(words, freq.copy(), None, None)]
+        levels = [(words, np.rint(4 * freq).clip(-255, 0) / 4, None, None)]
     # Each sentence starts as often as it ends. Ignore the BOS sentinel.
     freq[words == bos] = uni[eos]
     indexes = []
     last = suffix = None
     fractions = (0.34, 0.40, 0.26) if coverage else (0.36, 0.33, 0.31)
+    if predictive:
+        fractions = (12 / 39, 15 / 39, 12 / 39)
     for order, fraction in enumerate(fractions, 2):
         owner, ids, prob, child = _children(states, address)
+        if not len(ids):
+            raise ValueError("No four-gram continuations")
         if order == 2:
             # Estimate visits from the actual bigram transitions.
             prior = pi = np.exp(freq)
@@ -161,6 +167,9 @@ def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False):
         # Test the actual shorter phrase that would replace each entry.
         bow = np.where(address >= 0, states[address + 1], 0).view("f4")
         low = uni[ids]
+        if predictive:
+            # Score against the suffix costs available after quantization.
+            low = np.rint(4 * low) / 4
         if order >= 3:
             shorter = _lookup(indexes[0], last, owner, ids, low)
         if order == 4:
@@ -186,15 +195,25 @@ def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False):
             # The product of transition probabilities gets less reliable as
             # the history grows. Do not feed this adjustment back into joint.
             weight = 0.5 if order == 3 else 0.75
+            if predictive:
+                weight = 0.8 if order == 3 else 1
             score += _visit_adjustment(states, address, bow, freq, weight)[owner]
         score += 0.04 * (prob - uni[ids])
         if order > 2:
             score += 0.09 * prob
         if order < 4:
-            score += (0.9 if coverage else 0.6) * (child >= 0)
+            if predictive:
+                # Pruning a prefix also drops every phrase below it. Estimate
+                # downstream support from fanout and the remaining backoff mass.
+                active = child >= 0
+                ptr = child[active]
+                support = np.log(states[ptr + 2].clip(min=1).astype("f4"))
+                support -= states[ptr + 1].view("f4")
+                score[active] += 2.1 + 0.5 * support
+                del active, ptr, support
+            else:
+                score += (0.9 if coverage else 0.6) * (child >= 0)
         k = min(len(ids), max(1, int(limit * fraction)))
-        if not k:
-            raise ValueError("No four-gram continuations")
         selected = np.flatnonzero(score >= np.partition(score, -k)[-k])
         del score
         # Group siblings, then order by frequency to store small rank gaps.
@@ -209,6 +228,11 @@ def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False):
         bow += 0.68 * (np.clip(target, bow, np.maximum(bow, 0)) - bow)
         del total, remain, target, lower_prob
         kept_prob = prob[keep]
+        if predictive:
+            # A retained leaf has no state in the decoder, hence zero backoff.
+            bow[count == 0] = 0
+            bow = np.rint(4 * bow) / 4
+            kept_prob = np.rint(4 * kept_prob) / 4
         if entropy:
             levels.append((rank[ids[keep]], kept_prob, count, bow))
         else:
@@ -239,7 +263,7 @@ def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False):
     return blob
 
 
-def pack(root, output, budget=47_500_000, *, coverage=False, entropy=False):
+def pack(root, output, budget=47_500_000, *, coverage=False, entropy=False, predictive=False):
     """Optionally account for the number of followers when selecting phrases."""
     folder = Path(root) / "data/lang_fourgram"
     digest = hashlib.sha256((folder / "words.txt").read_bytes()).digest()
@@ -252,8 +276,11 @@ def pack(root, output, budget=47_500_000, *, coverage=False, entropy=False):
         # The 34 MB setting keeps exactly the same phrase capacity as 46.6 MB in EN4B.
         version = b"EN4D"
         limit = budget * 2845 // 3400
+    if predictive:
+        version = b"EN4D"
+        limit = budget * 39 // 48
     while limit > 0:
-        body = _encode_lm(*model, limit, coverage=coverage, entropy=entropy)
+        body = _encode_lm(*model, limit, coverage=coverage, entropy=entropy, predictive=predictive)
         payload = version + digest + body
         if len(payload) <= budget:
             Path(output).mkdir(parents=True, exist_ok=True)

@@ -70,6 +70,7 @@ def build(
     refine_zh=False,
     word_pairs=False,
     english_entropy=False,
+    english_predictive=False,
     english_step=None,
     calibration=None,
 ):
@@ -124,6 +125,7 @@ def build(
                     budget=english_bytes,
                     coverage=True,
                     entropy=english_entropy,
+                    predictive=english_predictive,
                 )
                 if lexicon is not None:
                     small_lex.pack(
@@ -166,6 +168,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--english-entropy", action="store_true", help="Encode conditional word ranks and costs"
     )
+    parser.add_argument(
+        "--english-predictive",
+        action="store_true",
+        help="Reserve useful word histories and predict with quantized suffixes (implies entropy)",
+    )
     parser.add_argument("--no-basis", action="store_true", help="Omit short-clip speaker bases")
     parser.add_argument(
         "--lexicon", type=Path, help="Extend English with OpenSLR 11 pronunciations"
@@ -189,6 +196,7 @@ if __name__ == "__main__":
         refine_zh=args.refine_zh,
         word_pairs=args.word_pairs,
         english_entropy=args.english_entropy,
+        english_predictive=args.english_predictive,
         english_step=args.english_step,
         calibration=args.calibrate_en,
     )
