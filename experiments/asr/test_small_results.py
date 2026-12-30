@@ -39,7 +39,7 @@ def test_small_confirm(lang, model, col, n, old, new):
 
 @pytest.mark.parametrize(
     "lang,clips,n,old,new,changes",
-    [("en", 2620, 52576, 6254, 6601, (7, 1, 32))],
+    [("en", 2620, 52576, 6254, 6601, (7, 1, 32)), ("zh", 7176, 104765, 17090, 17098, (7, 3, 10))],
 )
 def test_small_official(lang, clips, n, old, new, changes):
     key = ("lang", "sample", "speaker")
