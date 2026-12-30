@@ -51,7 +51,7 @@ def _pack_speaker(assets, name):
     (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
 
 
-def build(output, english_bytes, *, adapted=True, lexicon=None, mmi=None):
+def build(output, english_bytes, *, adapted=True, lexicon=None, mmi=None, mmi_zh=None):
     from . import small_en, small_graph, small_lex, small_zh
 
     if output.suffix != ".pyz" or output.is_symlink():
@@ -61,12 +61,13 @@ def build(output, english_bytes, *, adapted=True, lexicon=None, mmi=None):
         assets = Path(tmp) / "assets"
         small_recipes.pack(BASE / "source", assets / "recipes")
         (assets / "acoustic").mkdir()
+        fits = {"en": mmi, "zh": mmi_zh}
         for name, folder in small_run.ROOTS.items():
             sat = BASE / folder / "exp/sat"
-            if name == "en" and mmi is not None:
+            if fits.get(name) is not None:
                 from . import small_mmi
 
-                data = small_mmi.packed(mmi, sat)
+                data = small_mmi.packed(fits[name], sat, lang=name)
             else:
                 data = small_acoustic.pack(sat)
             (assets / "acoustic" / f"{name}.sat").write_bytes(data)
@@ -97,8 +98,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
     parser.add_argument("--no-basis", action="store_true", help="Omit short-clip speaker bases")
-    parser.add_argument("--lexicon", type=Path, help="Extend English with OpenSLR 11 pronunciations")
+    parser.add_argument(
+        "--lexicon", type=Path, help="Extend English with OpenSLR 11 pronunciations"
+    )
     parser.add_argument("--mmi", type=Path, help="Use a verified small_mmi English export")
+    parser.add_argument("--mmi-zh", type=Path, help="Use a verified small_mmi Mandarin export")
     args = parser.parse_args()
     sizes = build(
         args.output,
@@ -106,5 +110,6 @@ if __name__ == "__main__":
         adapted=not args.no_basis,
         lexicon=args.lexicon,
         mmi=args.mmi,
+        mmi_zh=args.mmi_zh,
     )
     print(dict(sizes), sizes.total(), "bytes")

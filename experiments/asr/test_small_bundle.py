@@ -189,16 +189,17 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
     assert events == ["sat", "grammar", "lm", "extend", "compile", "basis"]
 
 
-def test_mmi_replaces_only_the_english_speaker_model(tmp_path, monkeypatch):
+@pytest.mark.parametrize("languages", [("en",), ("zh",), ("en", "zh")])
+def test_mmi_only_replaces_requested_main_model(tmp_path, monkeypatch, languages):
     from experiments.asr import small_en, small_graph, small_mmi, small_zh
 
     def skip(*args, **kwargs):
         pass
 
-    def packed(work, sat):
-        assert work == tmp_path / "mmi"
-        assert sat == small_bundle.BASE / small_run.ROOTS["en"] / "exp/sat"
-        return b"updated"
+    def packed(work, sat, lang):
+        assert work == tmp_path / lang
+        assert sat == small_bundle.BASE / small_run.ROOTS[lang] / "exp/sat"
+        return lang.encode()
 
     monkeypatch.setattr(
         small_bundle.small_recipes, "pack", lambda src, dest: dest.mkdir(parents=True)
@@ -209,8 +210,10 @@ def test_mmi_replaces_only_the_english_speaker_model(tmp_path, monkeypatch):
         monkeypatch.setattr(module, "pack", skip)
     monkeypatch.setattr(small_mmi, "packed", packed)
     app = tmp_path / "mmi.pyz"
-    small_bundle.build(app, 100, mmi=tmp_path / "mmi")
+    fits = {lang: tmp_path / lang for lang in languages}
+    small_bundle.build(app, 100, mmi=fits.get("en"), mmi_zh=fits.get("zh"))
     with ZipFile(app) as z:
-        assert z.read("acoustic/en.sat") == b"updated"
-        assert z.read("acoustic/zh.sat") == z.read("acoustic/tree.sat") == b"original"
+        for name in small_run.ROOTS:
+            expected = name.encode() if name in languages else b"original"
+            assert z.read(f"acoustic/{name}.sat") == expected
         assert all("mmi" not in path for path in z.namelist())
