@@ -127,6 +127,8 @@ def test_short_and_empty_boundaries():
 def test_identity_transform_retains_first_pass_without_accessing_sat(tmp_path, monkeypatch):
     monkeypatch.setattr(rank.kaldi_gate, "by_utterance", lambda *_: {"u": False})
     assert rank.rerank(tmp_path, "part", {"u": []}) == {"u": []}
+    with pytest.raises(ValueError, match="Posterior capture"):
+        rank.rerank(tmp_path, "part", {"u": []}, capture={})
     with pytest.raises(ValueError, match="every gated"):
         rank.rerank(tmp_path, "part", {})
 
@@ -137,6 +139,10 @@ def test_mix_only_fast_adapted_utterances(recipe, monkeypatch, fast):
     frames = {"first": 10, "short": 25, "slow": 26, "empty": 0}
     baseline = {k: ["old"] for k in active}
     monkeypatch.setattr(rank.kaldi_gate, "by_utterance", lambda *_: active)
+    capture = {}
+    with pytest.raises(ValueError, match="Posterior capture"):
+        rank.rerank(recipe, "part", baseline, fast=fast, capture=capture)
+    assert capture == {}
     calls = []
 
     def prepare(root, split, work, lm, lex, *, first_pass=False, subset=None):

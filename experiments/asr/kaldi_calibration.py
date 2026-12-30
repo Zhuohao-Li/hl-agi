@@ -303,6 +303,9 @@ def rerank(root, split, baseline, *, fast=True, capture=None):
     active = kaldi_gate.by_utterance(root, split)
     if active.keys() != baseline.keys():
         raise ValueError("Expected every gated utterance")
+    if capture is not None and not all(active.values()):
+        # The fallback returns SI words. SAT bins cannot measure their coverage.
+        raise ValueError("Posterior capture requires every utterance to be adapted")
     if not any(active.values()):
         return dict(baseline)
     wordfile = root / "data/lang_books/words.txt"
