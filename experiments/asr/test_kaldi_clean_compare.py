@@ -20,6 +20,7 @@ def test_paired_dev_counts_cannot_hide_misalignment(tmp_path, monkeypatch, capsy
     report.summarize(cols, rows)
     result = capsys.readouterr().out
     assert "trial 4/10 WER 40.0000%" in result and "2 readers" in result
+    assert "utterance mean 45.8333%, exact 1/3" in result
     with pytest.raises(ValueError, match="label"):
         report.compare("mini", [("seed", a), ("seed", b)])
     for bad in (

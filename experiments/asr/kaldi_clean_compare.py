@@ -61,8 +61,11 @@ def summarize(header, rows):
     for i, name in enumerate(header[2:], start=1):
         gains = 100 * (draws[:, 1] - draws[:, i]) / draws[:, 0]
         lo, hi = np.quantile(gains, [0.025, 0.975])
+        mean = sum(r[i + 1] / r[1] for r in rows) / len(rows)
+        exact = sum(r[i + 1] == 0 for r in rows)
         print(
             f"{name} {totals[i]}/{totals[0]} WER {totals[i] / totals[0]:.4%} "
+            f"utterance mean {mean:.4%}, exact {exact}/{len(rows)}, "
             f"gain vs {header[2]} {totals[1] - totals[i]} edits, "
             f"95% paired interval [{lo:.4f}, {hi:.4f}] pp across {n} readers"
         )
