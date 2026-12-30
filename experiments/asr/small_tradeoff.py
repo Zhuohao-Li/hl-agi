@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import gzip
 import json
 import re
 from collections import Counter
@@ -14,7 +15,8 @@ _BASELINE = {"en": "context-official-en.csv", "zh": "mmi-official-zh.csv"}
 
 
 def _read(path):
-    with Path(path).open() as stream:
+    opener = gzip.open if Path(path).suffix == ".gz" else open
+    with opener(path, "rt", newline="", encoding="utf-8") as stream:
         return list(csv.DictReader(stream))
 
 

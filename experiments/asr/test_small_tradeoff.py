@@ -1,6 +1,7 @@
 """Synthetic paired scores for two speakers without audio or decoder dependencies."""
 
 import csv
+import gzip
 
 import pytest
 
@@ -13,6 +14,27 @@ def write(path, rows):
         writer.writeheader()
         writer.writerows(rows)
     return path
+
+
+def test_gzipped_evidence_preserves_pairing_and_utterance_histograms(tmp_path):
+    def compressed(name, rows):
+        source = write(tmp_path / name, rows)
+        target = source.with_suffix(".csv.gz")
+        target.write_bytes(gzip.compress(source.read_bytes(), mtime=0))
+        return target
+
+    scores, hist = sample(tmp_path, per=True)
+    baseline = [dict(row, package_sha256="b" * 64) for row in scores]
+    files = [
+        compressed(name, rows)
+        for name, rows in (("scores.csv", scores), ("hist.csv", hist), ("baseline.csv", baseline))
+    ]
+
+    def result(paths):
+        scored, counts, older = paths
+        return audit.compare("en", scored, counts, against=older, directory=tmp_path)
+
+    assert result(files) == result([p.with_suffix("") for p in files])
 
 
 def sample(tmp_path, *, per=False):
