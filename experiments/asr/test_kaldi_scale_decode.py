@@ -109,3 +109,22 @@ def test_only_requested_mandarin_graphs_run(tmp_path, monkeypatch, graphs):
     assert calls == (["direct"] if graphs == "direct" else ["direct", "words"])
     with pytest.raises(ValueError, match="Mandarin"):
         runner.decode(tmp_path, "seed", "en", "validation", 2, graphs=graphs)
+
+
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_shared_preparation_never_runs_the_sat_baseline(tmp_path, monkeypatch, lang):
+    source = fixture(tmp_path / lang)
+    (source / "cmvn.scp").unlink()
+    calls = []
+
+    def make_features(*args):
+        calls.append("features")
+        (source / "cmvn.scp").write_text("speaker x\n")
+
+    monkeypatch.setattr(runner.kaldi_recipe, "features", make_features)
+    monkeypatch.setattr(runner.kaldi_vox, "decode", lambda *a, **k: calls.append("vox"))
+    monkeypatch.setattr(runner.kaldi_vox_adapt, "decode", lambda *a, **k: calls.append("adapt"))
+    runner.decode(tmp_path, "seed", lang, "validation", 3, shared_only=True)
+    assert calls == (["features", "vox", "adapt"] if lang == "en" else ["features"])
+    with pytest.raises(ValueError, match="seed workspace"):
+        runner.decode(tmp_path, "scale", lang, "validation", 3, shared_only=True)

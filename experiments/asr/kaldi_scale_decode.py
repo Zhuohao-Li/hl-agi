@@ -72,9 +72,11 @@ def inputs(source, target):
         kaldi_refresh.link(source / name, target / name)
 
 
-def decode(base, system, lang, split, nj, *, graphs=None):
+def decode(base, system, lang, split, nj, *, graphs=None, shared_only=False):
     if split not in SPLITS or nj < 1:
         raise ValueError("Expected a known evaluation split and a positive job count")
+    if shared_only and (system != "seed" or graphs):
+        raise ValueError("Shared features require the seed workspace without graph selection")
     if graphs is not None and (lang != "zh" or graphs not in ("direct", "words")):
         raise ValueError("Optional graph selection is for Mandarin direct or direct + words")
     root = mmi_workspace(base, lang) if system == "mmi" else directory(base, system, lang)
@@ -100,6 +102,8 @@ def decode(base, system, lang, split, nj, *, graphs=None):
             for name in ("vox", "adapt"):
                 for item in (f"graph_{name}", f"decode_{name}_{split}"):
                     kaldi_refresh.link(seed / "exp/vox" / item, root / "exp/vox" / item)
+    if shared_only:
+        return
     options = {"mmi": True} if system == "mmi" else {}
     kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=jobs, **options)
     if lang == "en":
@@ -120,12 +124,26 @@ def main():
     parser.add_argument("--base", type=Path, default=BASE)
     parser.add_argument("--nj", type=int, default=5)
     parser.add_argument(
+        "--shared-only",
+        action="store_true",
+        help="Prepare seed features and English VoxForge lattices only",
+    )
+    parser.add_argument(
         "--graphs", choices=("direct", "words"), help="Mandarin direct only or direct plus words"
     )
     args = parser.parse_args()
     for split in args.splits:
-        decode(args.base.resolve(), args.system, args.lang, split, args.nj, graphs=args.graphs)
-        print(f"Decoded {args.system} {args.lang} {split}", flush=True)
+        decode(
+            args.base.resolve(),
+            args.system,
+            args.lang,
+            split,
+            args.nj,
+            graphs=args.graphs,
+            shared_only=args.shared_only,
+        )
+        stage = "Prepared" if args.shared_only else "Decoded"
+        print(f"{stage} {args.system} {args.lang} {split}", flush=True)
 
 
 if __name__ == "__main__":
