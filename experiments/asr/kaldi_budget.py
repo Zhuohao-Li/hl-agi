@@ -10,9 +10,9 @@ Bytes are logical file sizes. Symlinks and hard links share one device/inode.
 import argparse
 from pathlib import Path
 
-from . import kaldi_news, kaldi_size
+from . import kaldi_charlm, kaldi_news, kaldi_size
 
-METHODS = ("gate", "news", "full", "fourgram")
+METHODS = ("gate", "news", "charlm", "full", "fourgram")
 GRAPH = ("HCLG.fst", "words.txt", "phones.txt", "phones/silence.csl")
 # decode_fmllr checks num_pdfs when present. The phone diagnostics can infer
 # optional silence if the file is missing. Other sidecars ship with mkgraph.
@@ -52,6 +52,11 @@ def files(root, method, *, vox=True, voxforge=None, news_index=None, runtime_onl
         # kaldi_context._paths reads a second word table, not lang_words/G.fst.
         index = Path(news_index) if news_index else kaldi_news.DIRECTORY / kaldi_news.INDEX
         parts["news"] = [root / "data/lang_words/words.txt", index]
+    if method == "charlm":
+        parts["dense"] = [root / kaldi_charlm.OLD / f for f in ("words.txt", "G.fst")]
+        parts["charlm"] = [
+            kaldi_charlm.DIRECTORY / f for f in ("G.carpa", "manifest.json", "old.fst")
+        ]
     if english:
         # kaldi_full.rescore subtracts the original LM before adding ConstArpa.
         for name, lm in (("books", "G.fst"), (method, "G.carpa")):

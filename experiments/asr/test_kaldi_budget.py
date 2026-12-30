@@ -29,6 +29,21 @@ def recipe(root, *graphs):
     put(root / "conf/pitch.conf", 6)
 
 
+def test_charlm_reuses_one_graph_and_replaces_the_old_lm(tmp_path, monkeypatch):
+    recipe(tmp_path, "direct")
+    monkeypatch.setattr(budget.kaldi_charlm, "DIRECTORY", tmp_path / "lm")
+    put(tmp_path / "data/lang_dense/words.txt")
+    put(tmp_path / "data/lang_dense/G.fst", 3)
+    for filename in ("G.carpa", "manifest.json", "old.fst"):
+        put(tmp_path / "lm" / filename, 4)
+    assert budget.payload(tmp_path, "charlm") == {
+        "acoustic": 6,
+        "direct": 7,
+        "dense": 4,
+        "charlm": 12,
+    }
+
+
 def test_gate_and_news_share_two_pass_graph(tmp_path):
     recipe(tmp_path, "direct", "words")
     put(tmp_path / "data/lang_words/G.fst", 10_000)
