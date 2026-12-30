@@ -6,18 +6,18 @@
 
 ## 普通话与英语 · 离线语音识别
 
-[98.66 MB 中英文离线包](experiments/asr/ADAPTED.md)使用传统 Kaldi GMM-HMM、有限状态图和手写重排规则，参数从训练集估计，全程不用神经网络。下面是两份完整朗读测试集的错误率，越低越好。
+[99.91 MB 中英文离线包及听写命令](experiments/asr/BILINGUAL.md)使用传统 Kaldi GMM-HMM、有限状态图和手写重排规则。训练集用于估计参数，开发集用于筛选规则，识别不使用神经网络。两份完整朗读测试集的错误率如下，越低越好。
 
-| 语料 | 录音 | 上代逐句 | 新版逐句 | 同人离线批量 |
+| 语料 | 录音 | 最初小包逐句 | 新版逐句 | 同人离线批量 |
 | --- | ---: | ---: | ---: | ---: |
-| [LibriSpeech test-clean · WER](experiments/asr/adapted-official-en.csv) | 2,620 | 12.56% | **10.37%** | 10.19% |
-| [AISHELL-1 test · CER](experiments/asr/adapted-official-zh.csv) | 7,176 | 16.32% | **12.53%** | 11.48% |
+| [LibriSpeech test-clean · WER](experiments/asr/context-official-en.csv) | 2,620 | 12.56% | **9.14%** | 8.97% |
+| [AISHELL-1 test · CER](experiments/asr/mmi-official-zh.csv) | 7,176 | 16.32% | **11.28%** | 10.42% |
 
-默认逐句识别不读取其他录音，仍未达到英文 8%、普通话 12% 的目标。显式传入同一人的整批音频时，普通话低于 12%。批量条件下可以使用后续录音，不能当作实时转写成绩。
+默认逐句独立识别。普通话已低于 12%，英文距低于 8% 还需少错 598 词。同人离线批量允许利用后续录音估计说话人变换，不能当作实时转写成绩。
 
-交付包包含代码、配置和全部双语参数。另需 Python、NumPy、Kaldi 和 OpenFst 等运行环境。展开后的本机缓存约 1.66 GB，首次构图另需临时空间。
+交付包共 99,909,910 字节，包含代码、配置和全部双语参数。另需 Python、NumPy、Kaldi 和 OpenFst 等运行环境。展开后的本机缓存约 1.66 GB，首次构图另需临时空间。
 
-[上代小包](experiments/asr/SMALL.md) · [未压缩版完整评测](experiments/asr/OFFICIAL.md) · [模型与规则对照](experiments/asr/CORPUS.md) · [仅用历史录音适配](experiments/asr/OFFICIAL.md#短会话适配)
+[最初小包](experiments/asr/SMALL.md) · [短句适配与扩词](experiments/asr/ADAPTED.md) · [四轮声学更新](experiments/asr/MMI.md) · [未压缩版](experiments/asr/OFFICIAL.md) · [模型与规则对照](experiments/asr/CORPUS.md) · [仅用历史录音适配](experiments/asr/OFFICIAL.md#短会话适配)
 
 <details>
 <summary>早期小样本结果和便携版</summary>
