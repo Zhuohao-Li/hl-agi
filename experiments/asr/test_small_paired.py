@@ -1,5 +1,9 @@
+import csv
+from pathlib import Path
+
 import pytest
 
+from experiments.asr.kaldi_impact import impact
 from experiments.asr.small_paired import compare
 
 
@@ -38,11 +42,6 @@ def test_pair_by_speaker_partition_and_check_protocol(tmp_path):
     ],
 )
 def test_development_replay(variant, lang, n, previous, isolated, offline):
-    import csv
-    from pathlib import Path
-
-    from experiments.asr.kaldi_impact import impact
-
     directory = Path(__file__).parent
     with (directory / f"{variant}-confirm-{lang}.csv").open() as stream:
         rows = list(csv.DictReader(stream))
@@ -58,3 +57,40 @@ def test_development_replay(variant, lang, n, previous, isolated, offline):
             assert abs(int(row["reference"]) - int(row[f"{mode}_length"])) <= int(row[mode])
     for mode, count in (("isolated", isolated), ("offline", offline)):
         assert impact(rows, lang, "previous", mode)[:3] == (n, previous, count)
+
+
+@pytest.mark.parametrize(
+    "lang,clips,n,previous,isolated,offline,speakers,new",
+    [
+        ("en", 2620, 52576, 6601, 5452, 5357, (40, 0, 0), (2230, 44501, 4597, 4547)),
+    ],
+)
+def test_full_adapted_results(lang, clips, n, previous, isolated, offline, speakers, new):
+    directory = Path(__file__).parent
+    with (directory / f"adapted-official-{lang}.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    with (directory / f"small-official-{lang}.csv").open() as stream:
+        baseline = {(r["sample"], r["speaker"]): r for r in csv.DictReader(stream)}
+    assert sum(int(r["clips"]) for r in rows) == clips
+    for row in rows:
+        old = baseline.pop((row["sample"], row["speaker"]))
+        assert row["lang"] == old["lang"] == lang
+        assert row["reference"] == old["reference"] and row["clips"] == old["clips"]
+        assert row["previous"] == old["final"]
+        for mode in ("isolated", "offline"):
+            assert abs(int(row["reference"]) - int(row[f"{mode}_length"])) <= int(row[mode])
+    assert not baseline
+    assert impact(rows, lang, "previous", "isolated", grouped=True)[:4] == (
+        n,
+        previous,
+        isolated,
+        speakers,
+    )
+    assert impact(rows, lang, "previous", "offline", grouped=True)[:3] == (n, previous, offline)
+    assert (
+        tuple(
+            sum(int(r[k]) for r in rows if r["sample"] == "new")
+            for k in ("clips", "reference", "isolated", "offline")
+        )
+        == new
+    )
