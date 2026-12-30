@@ -3,6 +3,7 @@
 python -m experiments.asr.kaldi_causal zh current.wav --history older.wav recent.wav
 No history is loaded implicitly. Each request is independent and returns only
 the current transcript. This is causal between utterances, not within a WAV.
+--fourgram replaces the LM only on the final direct lattice, after adaptation.
 """
 
 import argparse
@@ -10,6 +11,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from . import kaldi_charlm, kaldi_full, kaldi_mbr
 from .kaldi_score import transcripts
 from .kaldi_setup import BASE
 
@@ -44,7 +46,7 @@ fi
 # of 'prefix' lists just that speaker's already available clips, oldest first.
 # Kaldi needs random access to the shared features and posteriors since a past
 # clip can contribute to more than one transform. No reference alignments.
-_DECODE = """
+_ACOUSTIC = """
 m="$root/exp/sat"
 g="$m/graph_direct"
 ac=0.083333
@@ -71,8 +73,9 @@ gmm-est-fmllr --spk2utt=ark:prefix "$m/final.mdl" scp:adapt.scp scp:post.scp ark
     transform-feats ark:- ark:si ark:final
 gmm-rescore-lattice "$m/final.mdl" ark:lat ark:final ark:- |
     lattice-determinize-pruned --acoustic-scale=$ac --beam=7 ark:- ark:- |
-    lattice-mbr-decode --acoustic-scale=0.0833333333333 ark:- ark,t:hyp
 """
+_DECODE = _ACOUSTIC + "    lattice-mbr-decode --acoustic-scale=0.0833333333333 ark:- ark,t:hyp\n"
+_LATTICE = _ACOUSTIC + "    gzip -c > lat.1.gz\n"
 
 
 def _run(work, root, script, *args):
@@ -102,8 +105,33 @@ def _prefixes(groups):
     return result
 
 
-def decode(root: Path, feats_scp: Path, groups) -> dict[str, list[str]]:
+def _rescore(root, work, lang):
+    """Make a one-shard recipe in the request's temporary directory."""
+    direct = work / "exp/sat/decode_direct_causal"
+    direct.mkdir(parents=True)
+    (work / "lat.1.gz").replace(direct / "lat.1.gz")
+    (direct / "num_jobs").write_text("1\n")
+    if lang == "zh":
+        archive = kaldi_charlm.rescore(root, direct, work / "fourgram.ark")
+        return kaldi_charlm.decode(root, archive, lmwt=18, temperature=1.5)
+
+    # kaldi_full writes its rescored shards under the recipe root. Link only
+    # the static inputs into our private root, never an existing decode directory.
+    words = "exp/sat/graph_direct/words.txt"
+    for part in ("path.sh", words, "data/lang_books", "data/lang_fourgram"):
+        target = work / part
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to((root / part).resolve(strict=True))
+    directory = kaldi_full.rescore(work, "causal", fourgram=True)
+    return transcripts(work / words, kaldi_mbr.decode(directory, lmwt=18))
+
+
+def decode(
+    root: Path, feats_scp: Path, groups, *, lang=None, fourgram=False
+) -> dict[str, list[str]]:
     """Decode explicitly ordered groups of 1–3 same-speaker IDs from an absolute feature SCP."""
+    if fourgram and lang not in ("zh", "en"):
+        raise ValueError("Four-gram rescoring requires zh or en")
     prefix = _prefixes(groups)
     rows = {}
     for line in Path(feats_scp).read_text().splitlines():
@@ -118,14 +146,17 @@ def decode(root: Path, feats_scp: Path, groups) -> dict[str, list[str]]:
         work = Path(tmp)
         (work / "selected").write_text("".join(f"{k} {rows[k]}\n" for k in prefix))
         (work / "prefix").write_text("".join(f"{k} {' '.join(v)}\n" for k, v in prefix.items()))
-        _run(work, root, _DECODE)
-        output = transcripts(Path(root) / "exp/sat/graph_direct/words.txt", work / "hyp")
+        _run(work, root, _LATTICE if fourgram else _DECODE)
+        if fourgram:
+            output = _rescore(Path(root), work, lang)
+        else:
+            output = transcripts(Path(root) / "exp/sat/graph_direct/words.txt", work / "hyp")
     if output.keys() != prefix.keys():
         raise ValueError("Incomplete causal decode")
     return output
 
 
-def transcribe(lang, wav, *, history=(), base=BASE, system="scale"):
+def transcribe(lang, wav, *, history=(), base=BASE, system="scale", fourgram=False):
     """Use at most two earlier clips from this speaker, supplied in chronological order."""
     from .kaldi_listen import _validate
 
@@ -145,7 +176,7 @@ def transcribe(lang, wav, *, history=(), base=BASE, system="scale"):
             keys.append(key)
         (work / "wav.scp").write_text("".join(f"{k} {k}.wav\n" for k in keys))
         _run(work, root, _FEATURES, lang)
-        output = decode(root, work / "feats.scp", [keys])
+        output = decode(root, work / "feats.scp", [keys], lang=lang, fourgram=fourgram)
     return ("" if lang == "zh" else " ").join(output[keys[-1]])
 
 
@@ -155,6 +186,7 @@ def main():
     parser.add_argument("wav", type=Path)
     parser.add_argument("--base", type=Path, default=BASE)
     parser.add_argument("--system", default="scale", help="Acoustic fit for direct decoding")
+    parser.add_argument("--fourgram", action="store_true", help="Rescore the final lattice only")
     parser.add_argument(
         "--history",
         type=Path,
