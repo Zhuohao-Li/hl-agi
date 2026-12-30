@@ -4,7 +4,7 @@ import argparse
 import csv
 import sys
 
-from . import kaldi_charlm, kaldi_fusion, kaldi_gate, kaldi_paired, kaldi_scaled
+from . import kaldi_charlm, kaldi_full, kaldi_fusion, kaldi_gate, kaldi_paired, kaldi_scaled
 from .kaldi_setup import BASE
 
 SPLITS = ("dev", "validation", "confirm")
@@ -48,6 +48,10 @@ if __name__ == "__main__":
             parser.error("Expected a fitted English vocabulary variant")
         root = BASE / "variants/en" / args.system / "expand"
     results = candidates(root, args.lang, args.split)
+    if args.expanded:
+        results.append(("single", kaldi_full.single(root, args.split)))
+    if args.lang == "zh" and args.system in ("wide", "corpus"):
+        results.append(("blend", kaldi_charlm.blend(root, BASE / "tree/zh", args.split)))
     fields = ["lang", "split", "id", "reference", *(name for name, _ in results)]
     out = csv.DictWriter(sys.stdout, fieldnames=fields, lineterminator="\n")
     out.writeheader()
