@@ -11,7 +11,9 @@ from experiments.asr import g2p, kaldi_variants, pronounce, small_lex
 # Admit a second path only if both pinned dictionaries attest it.
 ALTERNATES = {
     "a": "EY",
+    "an": "AH N",
     "and": "AE N D",
+    "are": "ER",
     "been": "B AH N",
     "can": "K AH N",
     "for": "F ER",
@@ -26,6 +28,7 @@ ALTERNATES = {
     "to": "T AH",
     "was": "W AH Z",
     "with": "W IH TH",
+    "your": "Y UH R",
 }
 
 
