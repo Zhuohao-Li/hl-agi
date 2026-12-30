@@ -70,3 +70,22 @@ def test_only_training_inputs_without_reference_files_can_be_searched(tmp_path):
     (tmp_path / "data" / "loo").mkdir()
     with pytest.raises(ValueError, match="single rank training"):
         fit._source(tmp_path)
+
+
+def test_search_must_use_the_disjoint_acoustic_recipe(tmp_path, monkeypatch):
+    model = tmp_path / fit.small_eval.PRIMARY["en"]
+    sat = model / "exp/sat"
+    sat.mkdir(parents=True)
+    tree = sat / "tree"
+    tree.write_bytes(b"held-out")
+    monkeypatch.setattr(fit, "TREE100", fit.small_eval._digest(tree))
+    lm = model / "data/lang_fourgram"
+    lm.mkdir(parents=True)
+    (lm / "syntax.bin").touch()
+    assert fit._teacher(tmp_path) == model
+    (lm / "margin.bin").touch()
+    with pytest.raises(ValueError, match="without margin"):
+        fit._teacher(tmp_path)
+    tree.write_bytes(b"includes the calibration readers")
+    with pytest.raises(ValueError, match="100h"):
+        fit._teacher(tmp_path)

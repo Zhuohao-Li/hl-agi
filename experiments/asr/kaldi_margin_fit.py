@@ -22,6 +22,11 @@ from . import (
 )
 from .kaldi_calibration_fit import _distances
 
+# The two supported training recipes build different tied-state trees. The
+# calibration readers are held out of the deep 100h recipe only. Quantization
+# and the alternative MMI/sMBR objectives preserve that tree.
+TREE100 = "2eb1a83d822c2a079be9b2b011afba6d40be0faba9cfb8c464a5f725982ce723"
+
 
 def estimate(x, y, mass, offset):
     """Six ridge-regularized Newton steps about the hand-written log odds."""
@@ -82,12 +87,20 @@ def _source(sample):
     return data, split
 
 
-def collect(base, sample, work):
-    """Only the active SAT decisions can change. Keep SI predictions for scoring."""
+def _teacher(base):
     model = base / small_eval.PRIMARY["en"]
+    if small_eval._digest(model / "exp/sat/tree") != TREE100:
+        raise ValueError("Use the 100h acoustic tree to hold out the calibration readers")
     lm = model / "data/lang_fourgram"
     if (lm / "margin.bin").exists() or not (lm / "syntax.bin").is_file():
         raise ValueError("Fit from the original syntax model without margin.bin")
+    return model
+
+
+def collect(base, sample, work):
+    """Only the active SAT decisions can change. Keep SI predictions for scoring."""
+    model = _teacher(base)
+    lm = model / "data/lang_fourgram"
     data, split = _source(sample)
     models = {"primary": model}
     jobs = small_eval._read_search(work)["nj"]
@@ -160,6 +173,13 @@ def main():
         parser.error("Use one or two training subsets and a positive job count")
     if args.stage != "decode" and args.output.exists():
         parser.error("Choose a new coefficient filename")
+    model = _teacher(args.base)
+    for name in (
+        "exp/sat/final.mdl",
+        "data/lang_fourgram/G.carpa",
+        "data/lang_fourgram/syntax.bin",
+    ):
+        print(name, small_eval._digest(model / name))
     items = []
     for sample, work in args.source:
         if args.stage != "fit":
