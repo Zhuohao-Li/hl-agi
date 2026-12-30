@@ -277,7 +277,8 @@ def test_mandarin_fourgram_keeps_the_standard_adaptation_threshold(tmp_path, mon
     calls = []
     monkeypatch.setattr(demo.kaldi_decode, "decode", lambda *args, **kw: calls.append(kw))
 
-    def predict(work, split):
+    def predict(work, split, cache):
+        assert cache == tmp_path.parent / "asr/kaldi_charlm"
         assert (work / "data/lang_dense").resolve() == source / "data/lang_dense"
         assert not (work / "data/listen/text").exists()
         return {demo._UTT: ["早", "上", "好"]}
@@ -332,7 +333,8 @@ def test_mandarin_blend_shares_only_current_clip_features(tmp_path, monkeypatch,
         for name in ("feats.scp", "cmvn.scp"):
             (work / "data/listen" / name).touch()
 
-    def blend(main, other, split):
+    def blend(main, other, split, cache):
+        assert cache == tmp_path.parent / "asr/kaldi_charlm"
         assert calls == [main]
         for name in ("feats.scp", "cmvn.scp"):
             assert (main / "data/listen" / name).samefile(other / "data/listen" / name)

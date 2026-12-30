@@ -91,7 +91,7 @@ def _stage(work, source, wav, lm):
     return graph, work / graphdir / "words.txt"
 
 
-def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None):
+def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None, cache=None):
     _stage(work, source, wav, "direct")
     kaldi_recipe.features(work, lang, "listen", 1)
     kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
@@ -105,8 +105,8 @@ def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None):
             for part in ("data/listen/feats.scp", "data/listen/cmvn.scp"):
                 (other / part).symlink_to((work / part).resolve(strict=True))
             kaldi_decode.decode(other, "sat", "direct", "listen", sat=True)
-            return kaldi_charlm.blend(work, other, "listen")
-        return kaldi_charlm.predict(work, "listen")
+            return kaldi_charlm.blend(work, other, "listen", cache)
+        return kaldi_charlm.predict(work, "listen", cache)
     if mode == "gated":
         return kaldi_gate.predict(work, "listen")
     if mode == "news":
@@ -203,7 +203,9 @@ def transcribe(
         elif lm in ("scaled", "gated", "news", "charlm", "blend"):
             default = "wide" if lm == "blend" else kaldi_scaled.SYSTEM[lang]
             source = Path(base) / (system or default) / lang
-            rows = _ensemble(work, source, lang, wav, mode=lm)
+            # Resolve the character LM alongside this model, including external packages.
+            cache = Path(base).absolute().parent / "asr/kaldi_charlm"
+            rows = _ensemble(work, source, lang, wav, mode=lm, cache=cache)
         elif lm == "ensemble":
             rows = _ensemble(work, Path(base) / lang, lang, wav)
         elif lm == "hl":
