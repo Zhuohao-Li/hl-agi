@@ -69,3 +69,28 @@ def test_bad_calibration_grid_rejected(tmp_path):
     ):
         with pytest.raises(ValueError):
             list(trials.trial(tmp_path, "seed", "zh", "dev", **opts))
+
+
+def test_archived_search_contains_every_development_run():
+    import csv
+    from collections import defaultdict
+    from pathlib import Path
+
+    methods = defaultdict(dict)
+    with Path(__file__).with_name("kaldi-scale-trials.csv").open() as stream:
+        for row in csv.DictReader(stream):
+            lang, split, system = (row[k] for k in ("lang", "split", "system"))
+            assert split in trials.DEVELOPMENT and lang in ("zh", "en")
+            assert int(row["rows"]) == (36 if split == "validation" else 12)
+            group = methods[lang, split, system]
+            assert row["method"] not in group
+            group[row["method"]] = int(row["edits"])
+    assert len(methods) == 16
+    for lang, count in (("en", 17), ("zh", 15)):
+        reference = methods[lang, "dev", "seed"]
+        assert len(reference) == count
+        for split in trials.DEVELOPMENT:
+            for model in ("seed", "speed", "scale", "mmi"):
+                assert methods[lang, split, model].keys() == reference.keys()
+    assert methods["zh", "validation", "scale"]["gate"] == 102
+    assert methods["en", "validation", "scale"]["full_0.5_0"] == 111

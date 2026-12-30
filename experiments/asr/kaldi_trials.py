@@ -5,7 +5,15 @@ import csv
 import sys
 from pathlib import Path
 
-from . import kaldi_compare, kaldi_context, kaldi_fusion, kaldi_score, kaldi_spell
+from . import (
+    kaldi_compare,
+    kaldi_context,
+    kaldi_fusion,
+    kaldi_gate,
+    kaldi_score,
+    kaldi_spell,
+    kaldi_tone,
+)
 from .kaldi_scale_decode import SYSTEMS, directory
 from .kaldi_setup import BASE
 
@@ -31,6 +39,12 @@ def mandarin(root, split, index):
         yield name, hyps
         yield f"{name}_spell", {k: kaldi_spell.correct(tokens, index) for k, tokens in hyps.items()}
     yield "direct18", predict("direct", (18, 0, 0))
+    yield "tone", kaldi_tone.predict(root, split)
+    with kaldi_fusion.session(root, split) as engine:
+        for first, name in ((True, "first"), (False, "adapted")):
+            src = kaldi_fusion.Source(root, "direct", 18, 1.5, first_pass=first)
+            yield name, engine.blend({src: 1})
+    yield "gate", kaldi_gate.predict(root, split)
 
 
 def english(root, split, full):
