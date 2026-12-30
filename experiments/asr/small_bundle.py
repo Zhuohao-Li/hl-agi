@@ -28,6 +28,7 @@ MODULES = (
     "small_graph_en",
     "small_graph_storage",
     "small_graph_zh",
+    "small_lattice",
     "small_lex",
     "small_lex_storage",
     "small_run",
@@ -128,19 +129,19 @@ def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False, c
     (graph / "syntax.bin").write_bytes(table)
 
 
-_CODECS = ("relative", "centroid", "predictive", "e8")
+_CODECS = ("relative", "centroid", "lattice", "predictive", "e8")
 
 
 def _precision(language, step, si_step, bits, codec):
     """Validate all quantizers before opening training assets."""
     if codec not in _CODECS:
         raise ValueError(f"Unknown {language} acoustic codec")
-    if codec == "centroid":
+    if codec in ("centroid", "lattice"):
         if bits is not None:
-            raise ValueError("Centroid coding uses its own log weight grid")
+            raise ValueError(f"{codec.title()} coding uses its own log weight grid")
         if any(type(v) is not int or not 10 <= v <= 2000 for v in (step, si_step)):
             raise ValueError(
-                f"Centroid coding requires --{language}-step and --{language}-si-step in [10, 2000]"
+                f"{codec.title()} coding requires --{language}-step and --{language}-si-step in [10, 2000]"
             )
         return codec, step, si_step, None
     if step is None:
@@ -174,6 +175,10 @@ def _acoustic(name, sat, fit, precision):
     if precision is None:
         return small_acoustic.pack(sat)
     codec, step, si_step, bits = precision
+    if codec == "lattice":
+        from . import small_lattice
+
+        return small_lattice.pack(sat, step, si_step)
     if codec == "centroid":
         from . import small_centroids
 
@@ -402,7 +407,7 @@ if __name__ == "__main__":
             f"--{language}-codec",
             choices=_CODECS,
             default="relative",
-            help="Centroid requires both steps. Predictive and E8 use 15-bit weights. E8 requires even steps.",
+            help="Centroid and lattice require both steps. Predictive and E8 use 15-bit weights. E8 requires even steps.",
         )
         parser.add_argument(
             f"--{language}-step",
