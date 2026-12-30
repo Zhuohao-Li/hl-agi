@@ -259,7 +259,9 @@ def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False, p
         from . import small_en_entropy
 
         del indexes, shorter, suffix
-        blob += small_en_entropy.encode_body(levels, ranked)
+        # Short streams otherwise spend a disproportionate number of bytes
+        # initializing independent entropy states for each field.
+        blob += small_en_entropy.encode_body(levels, ranked, compact=limit < 3_000_000)
     return blob
 
 
@@ -278,7 +280,8 @@ def pack(root, output, budget=47_500_000, *, coverage=False, entropy=False, pred
         limit = budget * 2845 // 3400
     if predictive:
         version = b"EN4D"
-        limit = budget * 39 // 48
+        # Fixed vocabulary and suffix costs occupy more of the smallest files.
+        limit = budget * 13 // 20 if budget <= 3_000_000 else budget * 39 // 48
     while limit > 0:
         body = _encode_lm(*model, limit, coverage=coverage, entropy=entropy, predictive=predictive)
         payload = version + digest + body

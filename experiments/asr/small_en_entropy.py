@@ -8,6 +8,7 @@ earlier levels. Every stream uses the same small integer entropy coder.
 
 import struct
 import zlib
+from functools import partial
 from io import BytesIO
 
 import numpy as np
@@ -38,7 +39,7 @@ def _cdf(freq):
     return (np.cumsum(freq, axis=1, dtype="u4") - freq).reshape(-1)
 
 
-def _encode(values, context):
+def _encode(values, context, *, block=_BLOCK):
     """Quantize conditional frequencies and push symbols onto parallel rANS stacks.
 
     Every symbol that occurs gets at least one slot. Distribute the remaining
@@ -61,10 +62,10 @@ def _encode(values, context):
     out = [struct.pack("<I", len(packed)), packed]
     starts = _cdf(freq)
     weights = freq.reshape(-1)
-    x = np.full(min(n, _BLOCK), _LOW, "u4")
+    x = np.full(min(n, block), _LOW, "u4")
     extra = []
-    for offset in reversed(range(0, n, _BLOCK)):
-        index = indices[offset : offset + _BLOCK]
+    for offset in reversed(range(0, n, block)):
+        index = indices[offset : offset + block]
         state = x[: len(index)]
         f = weights[index]
         large = (state >> (32 - _BITS)) >= f
@@ -74,7 +75,7 @@ def _encode(values, context):
     return b"".join(out + [x.astype("<u4").tobytes()] + extra[::-1])
 
 
-def _decode(data, context):
+def _decode(data, context, *, block=_BLOCK):
     """Pop the interleaved stacks in forward order and verify the initial states."""
     n = len(context)
     count = _groups(context)
@@ -84,12 +85,12 @@ def _decode(data, context):
     starts = _cdf(freq)
     weights = freq.reshape(-1)
     lookup = np.repeat(np.tile(np.arange(256, dtype="u1"), count), weights.astype("i4"))
-    x = np.frombuffer(f.read(4 * min(n, _BLOCK)), "<u4").copy()
+    x = np.frombuffer(f.read(4 * min(n, block)), "<u4").copy()
     low = np.frombuffer(f.read(), "<u2")
     out = np.empty(n, "u1")
     cursor = 0
-    for offset in range(0, n, _BLOCK):
-        ctx = context[offset : offset + _BLOCK].astype("i4")
+    for offset in range(0, n, block):
+        ctx = context[offset : offset + block].astype("i4")
         state = x[: len(ctx)]
         slot = state & _MASK
         chars = lookup[(ctx << _BITS) + slot]
@@ -195,7 +196,7 @@ def _scoreclass(lower, owner, count, bow):
     )
 
 
-def _pack(context, level, final):
+def _pack(context, level, final, encode=_encode):
     rank, prob, count, bow = level
     cost = np.rint(-context.q * prob).clip(0, 255).astype("i4")
     bo = np.rint(-4 * bow).clip(-16, 239).astype("i4")
@@ -215,37 +216,37 @@ def _pack(context, level, final):
     take = count > 0
     hi = delta >> 8
     parts = [
-        _encode(np.minimum(255, count), parent),
+        encode(np.minimum(255, count), parent),
         zlib.compress(count[count >= 255].astype("<u2").tobytes()),
-        _encode(bo[take] + 16, (parent[take] // 4) * 16 + _bucket(count[take])),
-        _encode(hi.clip(max=255), c),
+        encode(bo[take] + 16, (parent[take] // 4) * 16 + _bucket(count[take])),
+        encode(hi.clip(max=255), c),
         zlib.compress((hi[hi >= 255] - 255).astype("u1").tobytes()),
-        _encode(delta & 255, 2 * c + (hi > 0)),
-        _encode(cost, _scoreclass(lower, owner, count, bo)),
+        encode(delta & 255, 2 * c + (hi > 0)),
+        encode(cost, _scoreclass(lower, owner, count, bo)),
     ]
     if not final:
         context.index(count, owner, rank, cost, suffix)
     return struct.pack("<7I", *(len(x) for x in parts)) + b"".join(parts)
 
 
-def _unpack(context, src, final):
+def _unpack(context, src, final, decode=_decode):
     parts = [src.read(n) for n in struct.unpack("<7I", src.read(28))]
     parent = np.minimum(context.previous, 63)
-    count = _decode(parts[0], parent).astype("i4")
+    count = decode(parts[0], parent).astype("i4")
     count[count == 255] = np.frombuffer(zlib.decompress(parts[1]), "<u2")
     if not 0 < int(count.sum()) <= 100_000_000:
         raise ValueError("Invalid English level size")
     take = count > 0
     bo = np.zeros_like(count)
-    bo[take] = _decode(parts[2], (parent[take] // 4) * 16 + _bucket(count[take])).astype("i4") - 16
+    bo[take] = decode(parts[2], (parent[take] // 4) * 16 + _bucket(count[take])).astype("i4") - 16
     owner = _owners(count)
     starts = np.cumsum(count, dtype="i4") - count
     pos = np.arange(len(owner), dtype="i4") - starts[owner]
     degree = context.degree()
     c = _posclass(owner, pos, count, degree)
-    hi = _decode(parts[3], c).astype("i4")
+    hi = decode(parts[3], c).astype("i4")
     hi[hi == 255] += np.frombuffer(zlib.decompress(parts[4]), "u1")
-    low = _decode(parts[5], 2 * c + (hi > 0))
+    low = decode(parts[5], 2 * c + (hi > 0))
     x = np.cumsum((hi << 8) + low, dtype="i4")
     x -= np.repeat(np.where(starts, x[starts - 1], 0), count)
     del c, pos, hi, low
@@ -254,7 +255,7 @@ def _unpack(context, src, final):
     if context.row is not None:
         order = _ordered(owner, rank, 16)
         rank, lower, suffix = rank[order], lower[order], suffix[order]
-    cost = _decode(parts[6], _scoreclass(lower, owner, count, bo)).astype("i4")
+    cost = decode(parts[6], _scoreclass(lower, owner, count, bo)).astype("i4")
     if not final:
         context.index(count, owner, rank, cost, suffix)
     if np.any((rank[1:] <= rank[:-1]) & (owner[1:] == owner[:-1])):
@@ -262,14 +263,17 @@ def _unpack(context, src, final):
     return rank.astype("u2"), -cost.astype("f4") / context.q, count, (-bo).astype("f4") / 4
 
 
-def encode_body(levels, ranked, q=4):
+def encode_body(levels, ranked, q=4, *, compact=False):
     """Store three levels after the legacy unigram header and rank permutation."""
     context = _Context(levels[0], ranked, q)
     if len(levels) != 4 or not 1 <= q <= 8:
         raise ValueError("Expected three higher-order English levels")
-    body = bytearray([q])
+    # A small package spends more bytes on independent coder states than on some streams.
+    # The high bit of the quantizer selects a smaller lane count without changing scores.
+    encode = partial(_encode, block=512) if compact else _encode
+    body = bytearray([q | (128 if compact else 0)])
     for k, level in enumerate(levels[1:], 2):
-        packed = _pack(context, level, k == 4)
+        packed = _pack(context, level, k == 4, encode)
         body.extend(packed)
     return bytes(body)
 
@@ -277,10 +281,12 @@ def encode_body(levels, ranked, q=4):
 def decode_body(f, unigrams, ranked):
     """Restore the levels needed for Kaldi's breadth-first state layout."""
     q = struct.unpack("<B", f.read(1))[0]
+    decode = partial(_decode, block=512) if q & 128 else _decode
+    q &= 127
     if not 1 <= q <= 8:
         raise ValueError("Invalid English quantization")
     context = _Context(unigrams, ranked, q)
     levels = [unigrams]
     for k in range(2, 5):
-        levels.append(_unpack(context, f, k == 4))
+        levels.append(_unpack(context, f, k == 4, decode))
     return levels
