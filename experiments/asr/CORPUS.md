@@ -31,6 +31,12 @@
 
 英文单路尺度 15 在 dev、validation 分别错 49/501 和 71/697，confirm 错 366/2,564。融合在较小的前两组分别错 59 和 79，换到更多说话人时逆转。只看最小开发集的 9.78% 会高估泛化能力。把估计变换的有效帧门槛从 500 降到 400，单路在 confirm 少错 8 词，融合总数持平，因此保留 500。
 
+### 候选里有没有正确答案
+
+[词格诊断](kaldi_oracle.py)仅允许在英文 confirm 上利用已知转写计算单条路径的最低编辑距离。它与实际识别分开运行，结果不会传给解码器。100 小时 `wide` 主路的 120 句里，58 句能沿着格中的某条路径完全读对。即便每句都能选到与参考最接近的路径，仍有 161/2,564 个词错，合计 6.28%。这批参考有 47 个词次在词表之外。换成四元打分后，每句的最低错误数不变，实际 WER 降低来自候选排序变化。
+
+另外两条规则在这个确认集上没有超过固定融合。主路每词平均贝叶斯风险低于 0.05 时改走单路尺度 15，错 344 词。有非单位 fMLLR 变换时改走该单路，错 349 词。两者都没有用于最终听写。
+
 ## 复跑
 
 在仓库根目录完成 [13 小时对照](SCALING.md) 和[四元模型及独立三音素树](FOURGRAM.md)。保留扩词图、原数据和特征目录。以下使用相同的分片数，硬件和 Kaldi 版本可能影响特征、对齐和浮点运算。预留充足磁盘供解压录音、训练归档和候选格使用。
@@ -57,6 +63,7 @@ for s in dev validation confirm; do
 done
 .venv/bin/python -m experiments.asr.kaldi_impact en full18_mix fourgram18_mix runs/scale/wide-en-confirm.csv
 .venv/bin/python -m experiments.asr.kaldi_impact zh fourgram blend runs/scale/wide-zh-confirm.csv
+.venv/bin/python -m experiments.asr.kaldi_oracle --system wide
 ```
 
 ## 只用已经听过的语音适配
