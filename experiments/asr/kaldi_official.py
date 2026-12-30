@@ -64,6 +64,11 @@ SAMPLE_SHA256 = {
     "zh": "a49fbcb2d3da42b2e5faba4555e200d73cef28a55cd85b492ba3d197dee6d24b",
     "en": "1296b6096e71521a42349c70ea39fe116cc7e2682b3c92ebedd6e565c2946b91",
 }
+# Full manifests derived independently from the four verified Parquet shards.
+CORPUS_SHA256 = {
+    "en": "7bb59c7313fbe3d840078fc42f61806b2868eb0d79ba0fbb063c3f3bdeef226c",
+    "zh": "1052aeb977fca8861763ff63566eabd5dd381299b224a066adc1e898bd1be9a9",
+}
 
 
 def _download(url, path, size):
@@ -236,7 +241,7 @@ def _extract(lang, folder=None):
 
 def _verify(lang, folder, seen=None):
     manifest = (folder / "manifest.json").read_bytes()
-    if hashlib.sha256(manifest).hexdigest() != (folder / "manifest.sha256").read_text().strip():
+    if hashlib.sha256(manifest).hexdigest() != CORPUS_SHA256[lang]:
         raise ValueError(f"Damaged {lang} official test manifest")
     details = json.loads(manifest)[-1]
     if manifest != _manifest(lang, details):
@@ -278,7 +283,6 @@ def prepare(lang):
         folder = Path(temp)
         manifest = _extract(lang, folder)
         (folder / "manifest.json").write_bytes(manifest)
-        (folder / "manifest.sha256").write_text(hashlib.sha256(manifest).hexdigest() + "\n")
         rows = _verify(lang, folder)
         folder.rename(destination)
     return [(destination / path.name, *rest) for path, *rest in rows]

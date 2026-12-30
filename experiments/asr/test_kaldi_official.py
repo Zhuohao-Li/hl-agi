@@ -91,6 +91,9 @@ def tiny(tmp_path, monkeypatch):
     monkeypatch.setitem(official.sentences.SOURCES, "en", ("dummy", "clean", "pin", 2))
     items = [("3-4-0", "YOU’RE here!", b"\x01\x00"), ("3-4-1", "OK", b"\x02\x00")]
     monkeypatch.setattr(official, "_source_rows", lambda lang: iter(items))
+    monkeypatch.setitem(
+        official.CORPUS_SHA256, "en", hashlib.sha256(official._extract("en")).hexdigest()
+    )
     digest = hashlib.sha256(items[0][2]).hexdigest()
     sample = [("prior", 0, "3-4-0", ["you're", "here"], digest)]
     monkeypatch.setitem(official.SAMPLE_SHA256, "en", official._digest(sample))
@@ -136,11 +139,11 @@ def test_duplicate_id_or_pcm_not_published(tiny, tmp_path, field):
     assert not (tmp_path / "en").exists()
 
 
-def test_sample_mismatch_and_unsampled_corruption(tiny, tmp_path):
-    tiny[0] = (tiny[0][0], "changed", tiny[0][2])
-    with pytest.raises(ValueError, match="sample"):
-        official.prepare("en")
-    tiny[0] = (tiny[0][0], "you're here", tiny[0][2])
+def test_sample_mismatch_and_unsampled_corruption(tiny, tmp_path, monkeypatch):
+    with monkeypatch.context() as changed:
+        changed.setitem(official.SAMPLE_SHA256, "en", "different")
+        with pytest.raises(ValueError, match="sample"):
+            official.prepare("en")
     official.prepare("en")
     tiny[1] = (tiny[1][0], "different", tiny[1][2])
     with pytest.raises(ValueError, match="pinned source"):
@@ -149,6 +152,7 @@ def test_sample_mismatch_and_unsampled_corruption(tiny, tmp_path):
     metadata = json.loads(manifest.read_bytes())
     metadata[-1][1][1] = "tamper"
     manifest.write_text(json.dumps(metadata))
+    manifest.with_suffix(".sha256").write_text(hashlib.sha256(manifest.read_bytes()).hexdigest())
     with pytest.raises(ValueError, match="manifest"):
         official.records("en")
 
@@ -160,6 +164,9 @@ def test_cross_language_pcm_collision(tiny, monkeypatch):
     monkeypatch.setitem(official.sentences.SOURCES, "zh", ("mock", "default", "pin", 1))
     official.prepare("en")
     tiny[:] = [("BAC009S0764W0121", "乙", tiny[0][2])]
+    monkeypatch.setitem(
+        official.CORPUS_SHA256, "zh", hashlib.sha256(official._extract("zh")).hexdigest()
+    )
     official.prepare("zh")
     with pytest.raises(ValueError, match="across languages"):
         official.records()
