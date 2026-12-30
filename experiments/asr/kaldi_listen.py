@@ -30,7 +30,7 @@ from .kaldi_setup import BASE
 
 _UTT = "speaker-000001"
 _MODES = {
-    "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled"),
+    "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled", "expanded"),
     "zh": ("lm3", "words", "dense", "direct", "hl", "ensemble", "scaled", "gated", "news"),
 }
 
@@ -77,7 +77,7 @@ def _stage(work, source, wav, lm):
     return graph, work / graphdir / "words.txt"
 
 
-def _ensemble(work, source, lang, wav, *, mode="ensemble"):
+def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None):
     _stage(work, source, wav, "direct")
     kaldi_recipe.features(work, lang, "listen", 1)
     kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
@@ -88,14 +88,15 @@ def _ensemble(work, source, lang, wav, *, mode="ensemble"):
             (work / part).symlink_to((source / part).resolve(strict=True))
         kaldi_decode.decode(work, "sat", "words", "listen", sat=True)
         return kaldi_news.predict(work, "listen")
-    scaled = mode == "scaled"
+    scaled = mode in ("scaled", "expanded")
     if scaled and lang == "zh":
         return kaldi_scaled.predict(work, "listen", lang)
     if lang == "en":
         for part in ("data/lang_books", "data/lang_full" if scaled else "data/lang_large"):
             (work / part).symlink_to((source / part).resolve(strict=True))
         (kaldi_full if scaled else kaldi_large).rescore(work, "listen")
-        (work.parent / "voxforge").symlink_to((source.parent / "voxforge").resolve(strict=True))
+        voxforge = voxforge or source.parent / "voxforge"
+        (work.parent / "voxforge").symlink_to(voxforge.resolve(strict=True))
         kaldi_vox.decode(work, "listen")
         if scaled:
             kaldi_vox_adapt.decode(work, "listen")
@@ -140,13 +141,18 @@ def transcribe(lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, tem
         raise ValueError("Expected positive finite lmwt and temperature, and finite wip")
     if not mbr and temperature != 1:
         raise ValueError("--temperature requires --mbr")
-    if lm in ("hl", "ensemble", "scaled", "gated", "news") and (mbr or lmwt != 12 or wip != 0):
+    if lm in ("hl", "ensemble", "scaled", "gated", "news", "expanded") and (
+        mbr or lmwt != 12 or wip != 0
+    ):
         raise ValueError("Combined systems use fixed decoder settings")
     wav = Path(wav).resolve(strict=True)
     _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
-        if lm in ("scaled", "gated", "news"):
+        if lm == "expanded":
+            source = Path(base) / "variants/en/expand"
+            rows = _ensemble(work, source, lang, wav, mode=lm, voxforge=Path(base) / "voxforge")
+        elif lm in ("scaled", "gated", "news"):
             source = Path(base) / kaldi_scaled.SYSTEM[lang] / lang
             rows = _ensemble(work, source, lang, wav, mode=lm)
         elif lm == "ensemble":

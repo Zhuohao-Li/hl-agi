@@ -246,3 +246,25 @@ def test_mandarin_adaptation_routing_is_private(tmp_path, monkeypatch, mode):
     assert calls == (["direct", "words"] if mode == "news" else ["direct"])
     with pytest.raises(ValueError):
         demo.transcribe("en", path, base=tmp_path, lm=mode)
+
+
+def test_expansion_uses_its_own_word_table_and_shared_voxforge(tmp_path, monkeypatch):
+    source = tmp_path / "variants/en/expand"
+    _recipe(source, "direct")
+    (source / "data/lang_full").mkdir()
+    (tmp_path / "voxforge").mkdir()
+    monkeypatch.setattr(demo.kaldi_recipe, "features", lambda *a: None)
+    monkeypatch.setattr(demo.kaldi_decode, "decode", lambda *a, **kw: None)
+    monkeypatch.setattr(demo.kaldi_full, "rescore", lambda *a: None)
+    monkeypatch.setattr(demo.kaldi_vox, "decode", lambda *a: None)
+    monkeypatch.setattr(demo.kaldi_vox_adapt, "decode", lambda *a: None)
+
+    def predict(root, split, lang):
+        assert (root / "data/lang_full").resolve() == source / "data/lang_full"
+        assert (root.parent / "voxforge").resolve() == tmp_path / "voxforge"
+        assert (root / "exp/sat/graph_direct").resolve() == source / "exp/sat/graph_direct"
+        return {demo._UTT: ["more", "words"]}
+
+    monkeypatch.setattr(demo.kaldi_scaled, "predict", predict)
+    wav = _wav(tmp_path / "sample.wav")
+    assert demo.transcribe("en", wav, base=tmp_path, lm="expanded") == "more words"
