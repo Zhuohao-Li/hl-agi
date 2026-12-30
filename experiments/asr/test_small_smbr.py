@@ -99,3 +99,15 @@ def test_never_write_to_source(tmp_path):
         smbr.prepare(tmp_path, tmp_path, tmp_path / "oops")
     with pytest.raises(ValueError, match="parallel"):
         smbr.fit(tmp_path, tmp_path, tmp_path, 0)
+
+
+def test_reject_changed_training_text_before_state_risk_update(tmp_path):
+    from experiments.asr import kaldi_clean_fit
+
+    source = tmp_path / "boost"
+    work = tmp_path / "risk"
+    _write(source / "exp/sat/.complete", kaldi_clean_fit.COMBINED)
+    _write(source / "data/train/text", "u1 changed\n")
+    with pytest.raises(ValueError, match="clean-460"):
+        smbr.prepare(tmp_path, source, work)
+    assert not work.exists()

@@ -114,6 +114,9 @@ def prepare(base, work, lang="en", *, clean460=False):
     stamp = (source / "train.sha256").read_bytes()
     if not stamp.strip() or any((p / ".complete").read_bytes() != stamp for p in (sat, graph)):
         raise ValueError("Inconsistent training manifest")
+    hclg = graph / "graph_direct/HCLG.fst"
+    if not hclg.is_file() or not hclg.stat().st_size:
+        raise ValueError("Build a complete direct decoding graph before starting MMI")
     if lang == "en" and sat != graph:
         for name in ("tree", "final.mat", "final.mdl", "final.alimdl"):
             if (sat / name).read_bytes() != (graph / name).read_bytes():

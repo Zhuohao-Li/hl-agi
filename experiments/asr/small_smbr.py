@@ -32,6 +32,7 @@ def prepare(base, source, work):
     if work.is_relative_to(source):
         raise ValueError("Use a fresh sMBR workspace outside the bMMI run")
     sat, mmi = source / "exp/sat", source / "exp/mmi"
+    small_mmi._check_train(source, "en")
     previous = checks.audit(source, updates=4)
     nj = previous["jobs"]
     if nj != int((sat / "num_jobs").read_text()):

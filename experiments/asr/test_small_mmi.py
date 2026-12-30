@@ -43,6 +43,14 @@ def test_clean460_mmi_uses_its_own_graph_and_exact_transcripts(tmp_path, monkeyp
         (train / "text").write_bytes(data)
     assert mmi._training_roots(tmp_path, "en", True) == (root, sat, sat)
     assert mmi._training_roots(tmp_path, "en", False)[2] == tmp_path / mmi.GRAPH
+    work = tmp_path / "trial"
+    with pytest.raises(ValueError, match="direct decoding graph"):
+        mmi.prepare(tmp_path, work, clean460=True)
+    (sat / "graph_direct").mkdir()
+    (sat / "graph_direct/HCLG.fst").touch()
+    with pytest.raises(ValueError, match="direct decoding graph"):
+        mmi.prepare(tmp_path, work, clean460=True)
+    assert not work.exists()
     with pytest.raises(ValueError, match="English"):
         mmi._training_roots(tmp_path, "zh", True)
     mmi._check_train(root, "en")
