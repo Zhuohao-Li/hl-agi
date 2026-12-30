@@ -109,20 +109,28 @@ def test_mmi_only_replaces_final_acoustics(recipe):
     assert "--adapt-model" not in options and "--alignment-model" not in options
 
 
-def test_reestimate_speaker_from_saved_first_pass(recipe, monkeypatch):
+@pytest.mark.parametrize("refine", (True, False))
+def test_reestimate_speaker_from_saved_first_pass(recipe, monkeypatch, refine):
     from experiments.asr import small_adapt
 
     root, _ = recipe
     script = root / "steps/decode_fmllr.sh"
     script.parent.mkdir()
     script.write_text("original")
-    monkeypatch.setattr(small_adapt, "recipe", lambda src: 'echo "$*" > options')
+
+    def speaker_recipe(src, *, repeat):
+        assert src == "original" and repeat is refine
+        return 'echo "$*" > options'
+
+    monkeypatch.setattr(small_adapt, "recipe", speaker_recipe)
     args = root, "tri1", "tg", "dev"
     with pytest.raises(FileNotFoundError, match="speaker basis"):
         decode(*args, sat=True, basis=True)
     basis = root / "exp/tri1/graph_tg/basis.mat"
     basis.parent.mkdir()
     basis.touch()
+    if refine:
+        basis.with_name("refine").touch()
     decode(*args, sat=True, nj=2, basis=True, first_pass=True)
     assert "--si-dir exp/tri1/decode_tg_dev.si" in (root / "options").read_text()
     assert script.read_text() == "original"

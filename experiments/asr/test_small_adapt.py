@@ -75,3 +75,42 @@ gmm-est-fmllr --fmllr-update-type=$fmllr_update_type
     for invalid in (source[1:], source + source, recipe):
         with pytest.raises(ValueError, match="recipe"):
             adapt.recipe(invalid)
+
+
+def test_repeat_rescores_raw_states_with_the_same_map_used_for_estimation():
+    source = r"""gmm-est-fmllr-gpost --fmllr-update-type=$fmllr_update_type
+    --spk2utt=ark:$sdata/JOB/spk2utt $adapt_model "$sifeats"
+pass1feats="$sifeats transform-feats ark:$dir/pre_trans.JOB ark:- ark:- |"
+gmm-latgen-faster $adapt_model $graphdir/HCLG.fst "$pass1feats"
+if [ $stage -le 3 ]; then
+  $cmd --max-jobs-run $max_fmllr_jobs JOB=1:$nj $dir/log/fmllr_pass2.JOB.log \
+    lattice-determinize-pruned$thread_string --beam=4.0 \
+    "ark:gunzip -c $dir/lat.tmp.JOB.gz|" ark:- \| \
+    gmm-est-fmllr --fmllr-update-type=$fmllr_update_type \
+    --spk2utt=ark:$sdata/JOB/spk2utt $adapt_model "$pass1feats" ark:- ark:$dir/trans_tmp.JOB \
+    '&&' compose-transforms --b-is-affine=true ark:$dir/trans_tmp.JOB ark:$dir/pre_trans.JOB \
+    ark:$dir/trans.JOB || exit 1;
+fi
+feats="$sifeats transform-feats ark:$dir/trans.JOB ark:- ark:- |"
+gmm-rescore-lattice $final_model "ark:gunzip -c $dir/lat.tmp.JOB.gz|" "$feats" ark:-
+"""
+    plain = adapt.recipe(source)
+    assert plain == adapt.recipe(source, repeat=False)
+    assert "fmllr_pass3" not in plain
+    extra = adapt.recipe(source, repeat=True)
+    assert extra.count("gmm-latgen-faster ") == 1
+    assert extra.count("gmm-est-basis-fmllr ") == 2
+    assert extra.count("compose-transforms ") == 2
+    old, third = extra.split("fmllr_pass3")
+    assert "ark:$dir/trans_tmp.mid.JOB || exit 1;" in old
+    assert 'pass1feats="$sifeats transform-feats ark:$dir/trans_tmp.mid.JOB' in old
+    assert (
+        'gmm-rescore-lattice $adapt_model "ark:gunzip -c $dir/lat.tmp.JOB.gz|" '
+        '"$pass1feats" ark:- \\| lattice-determinize-pruned' in third
+    )
+    assert "ark:$dir/trans_tmp.JOB ark:$dir/trans_tmp.mid.JOB" in third
+    assert "ark:$dir/trans.JOB || exit 1;" in third
+    assert extra.split("\nfi\n")[1] == plain.split("\nfi\n")[1]
+    for key in ("fmllr_pass2", "pass1feats=", "lat.tmp.JOB.gz", "lattice-determinize-pruned"):
+        with pytest.raises(ValueError):
+            adapt.recipe(source.replace(key, "unexpected", 1), repeat=True)

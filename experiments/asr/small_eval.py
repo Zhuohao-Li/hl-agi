@@ -171,11 +171,14 @@ def _reuse_first_pass(previous, work, role, record):
 def _bases(models, sessions):
     if sessions:
         return {}
-    return {
-        role: _digest(path)
-        for role, model in models.items()
-        if (path := model / "exp/sat/graph_direct/basis.mat").is_file()
-    }
+    bases = {}
+    for role, model in models.items():
+        graph = model / "exp/sat/graph_direct"
+        if (graph / "basis.mat").is_file():
+            bases[role] = _digest(graph / "basis.mat")
+            if (graph / "refine").is_file():
+                bases[f"{role}/refine"] = _digest(graph / "refine")
+    return bases
 
 
 def recognize(

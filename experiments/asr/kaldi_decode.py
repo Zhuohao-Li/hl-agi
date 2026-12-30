@@ -61,9 +61,12 @@ def decode(
         if basis:
             from . import small_adapt
 
-            if not (root / base / f"graph_{lm}/basis.mat").is_file():
+            graph = root / base / f"graph_{lm}"
+            if not (graph / "basis.mat").is_file():
                 raise FileNotFoundError("Missing speaker basis")
-            command = ["bash", "-c", small_adapt.recipe((root / script).read_text()), script]
+            refine = (graph / "refine").is_file()
+            recipe = small_adapt.recipe((root / script).read_text(), repeat=refine)
+            command = ["bash", "-c", recipe, script]
         if min_count is not None:
             # Kaldi's recipe exposes the transform type but not the frame threshold.
             # Pass an in-memory copy to bash so concurrent jobs keep their own defaults.

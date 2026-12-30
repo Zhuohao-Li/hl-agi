@@ -70,8 +70,8 @@ def unpack(data, path):
         print("</BASISFMLLRPARAM>", file=f)
 
 
-def recipe(text):
-    """Limit both fMLLR fits to one basis vector per five effective speech frames."""
+def recipe(text, *, repeat=False):
+    """Fit one direction per five speech frames, optionally refining the second fit."""
     marker = " --fmllr-update-type=$fmllr_update_type"
     options = " --size-scale=0.2 --fmllr-min-count=60"
     speaker = "--spk2utt=ark:$sdata/JOB/spk2utt $adapt_model"
@@ -83,4 +83,29 @@ def recipe(text):
         if text.count(old) != count:
             raise ValueError("Unexpected Kaldi fMLLR recipe")
         text = text.replace(old, new)
-    return text
+    return _refine(text) if repeat else text
+
+
+def _refine(text):
+    """Rescore the original state lattices with the current fit before one more update."""
+    job = "  $cmd --max-jobs-run $max_fmllr_jobs JOB=1:$nj $dir/log/fmllr_pass2.JOB.log"
+    raw = '"ark:gunzip -c $dir/lat.tmp.JOB.gz|"'
+    prune = "lattice-determinize-pruned$thread_string"
+    pre, out, bridge = "ark:$dir/pre_trans.JOB", "ark:$dir/trans.JOB", "ark:$dir/trans_tmp.mid.JOB"
+    if text.count(job) != 1 or text.count("pass1feats=") != 1:
+        raise ValueError("Unexpected Kaldi adaptation recipe")
+    start = text.index(job)
+    end = text.index("\nfi", start)
+    second = text[start:end]
+    features = text[text.index("pass1feats=") :].splitlines()[0]
+    if features.count(pre) != 1 or any(
+        second.count(key) != 1 for key in (raw, prune, pre, out, '"$pass1feats"')
+    ):
+        raise ValueError("Unexpected Kaldi adaptation recipe")
+    # The original script removes trans_tmp.* at exit. Keep each cumulative map
+    # separate from the new residual. Both stages still use the adaptation model.
+    third = second.replace("fmllr_pass2", "fmllr_pass3").replace(pre, bridge)
+    refresh = f'gmm-rescore-lattice $adapt_model {raw} "$pass1feats" ark:- \\| '
+    third = third.replace(raw, "ark:-").replace(prune, refresh + prune)
+    stages = (second.replace(out, bridge), features.replace(pre, bridge), third)
+    return text[:start] + "\n".join(stages) + text[end:]

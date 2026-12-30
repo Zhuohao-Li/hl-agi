@@ -202,6 +202,11 @@ def test_first_pass_checksums_and_basis_invalidation(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bench.kaldi_decode, "decode", adapt)
     bench.recognize(base, lang, split, work, nj=1, first_pass=old, stage="decode")
+    marker = basis.with_name("refine")
+    marker.touch()
+    with pytest.raises(ValueError, match="Changed"):
+        bench.recognize(base, lang, split, work, nj=1, stage="score")
+    marker.unlink()
     basis.write_bytes(b"new")
     with pytest.raises(ValueError, match="Changed"):
         bench.recognize(base, lang, split, work, nj=1, stage="score")
