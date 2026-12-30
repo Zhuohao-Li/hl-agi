@@ -78,6 +78,42 @@ def test_native_fusion_across_reordered_and_unequal_shards(recipe):
     assert predict(recipe, "demo") == {k: ["blue" if k in "ace" else "red"] for k in "abcdef"}
 
 
+def test_skipped_secondary_lattice_is_rejected_despite_success_and_all_keys(recipe):
+    # Keep the primary path valid, but add a loop to the second system's utterance a.
+    path = recipe / "exp/vox/decode_vox_demo/lat.1.gz"
+    raw = gzip.decompress(path.read_bytes()).replace(b"a \n", b"a \n0 0 1 1,0,1\n")
+    path.write_bytes(gzip.compress(raw))
+    with pytest.raises(ValueError, match="Could not normalize lattice for system 2, utterance: a"):
+        predict(recipe, "demo")
+
+
+@pytest.mark.parametrize(
+    "inputs, missing, failed, error",
+    [
+        (6, 0, 0, None),
+        (5, 1, 0, "1 missing"),
+        (6, 0, 1, "1 failed"),
+        (5, 0, 0, "5 inputs"),
+    ],
+)
+def test_lattice_combination_totals(inputs, missing, failed, error):
+    lines = [
+        "WARNING: Weights sum to 1 instead of 1: renormalizing",
+        f"LOG: Processed 2 utterances: with a total of {inputs} lattices across 3 different systems",
+        (
+            f"LOG: Produced output for 2 utterances; {missing} total missing lattices and "
+            f"{failed} total lattices had errors in processing."
+        ),
+    ]
+    if error:
+        with pytest.raises(ValueError, match=error):
+            kaldi_fusion._check_combination(iter(lines), 2, 3)
+    else:
+        kaldi_fusion._check_combination(iter(lines), 2, 3)
+        with pytest.raises(ValueError, match="Missing lattice-combine summary"):
+            kaldi_fusion._check_combination(lines[:-1], 2, 3)
+
+
 def test_missing_utterance_is_rejected(recipe):
     (recipe / "exp/vox/decode_vox_demo/num_jobs").write_text("3")
     with pytest.raises(ValueError, match="different utterance"):

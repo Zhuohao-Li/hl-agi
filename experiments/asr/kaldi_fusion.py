@@ -2,11 +2,13 @@
 
 import math
 import re
+import shutil
 import subprocess
+import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 
 from .kaldi_score import _words
 
@@ -64,6 +66,35 @@ def _archive(root, directory, codes, target):
         _run(root, 'gzip -dc -- "$@" | lattice-copy ark:- ark,t:-', *shards, stdout=raw)
         raw.seek(0)
         _remap(raw, mapped, codes)
+
+
+def _check_combination(log, utterances, systems):
+    # Kaldi can skip a secondary lattice while returning success and every output key.
+    processed = produced = None
+    for line in log:
+        if "Could not normalize lattice" in line or "No lattice found for utterance" in line:
+            raise ValueError(f"lattice-combine skipped an input: {line.strip()}")
+        match = re.search(
+            r"Processed (\d+) utterances: with a total of (\d+) lattices across (\d+) different systems",
+            line,
+        )
+        if match:
+            processed = tuple(map(int, match.groups()))
+        match = re.search(
+            r"Produced output for (\d+) utterances; (\d+) total missing lattices and "
+            r"(\d+) total lattices had errors",
+            line,
+        )
+        if match:
+            produced = tuple(map(int, match.groups()))
+    if produced is None or processed is None:
+        raise ValueError("Missing lattice-combine summary")
+    output, missing, failed = produced
+    if produced != (utterances, 0, 0) or processed != (utterances, utterances * systems, systems):
+        raise ValueError(
+            f"Incomplete lattice-combine for {utterances} utterances and {systems} systems: "
+            f"{processed[1]} inputs, {output} outputs, {missing} missing, {failed} failed"
+        )
 
 
 @dataclass(frozen=True)
@@ -152,15 +183,24 @@ class _Session:
             raise ValueError("Lattice systems contain different utterance IDs")
         if len(inputs) == 1:
             command = 'lattice-mbr-decode "$1" ark,t:-'
-            args = [inputs[0][0]]
+            result = _run(self.root, command, inputs[0][0], stdout=subprocess.PIPE)
         else:
-            # Each lattice is normalized before mixing, regardless of graph size.
+            # Isolate combine's diagnostics from the concurrent MBR process. Keep
+            # the log on disk and relay it even when the pipeline itself fails.
             command = (
-                'weights=$1; shift; lattice-combine --lat-weights="$weights" "$@" ark:- | '
+                "weights=$1; log=$2; shift 2; "
+                'lattice-combine --lat-weights="$weights" "$@" ark:- 2>"$log" | '
                 "lattice-mbr-decode ark:- ark,t:-"
             )
-            args = [":".join(str(w) for _, w in active), *(path for path, _ in inputs)]
-        result = _run(self.root, command, *args, stdout=subprocess.PIPE)
+            weights = ":".join(str(w) for _, w in active)
+            with NamedTemporaryFile("r", dir=self.work, errors="replace") as log:
+                args = [weights, log.name, *(path for path, _ in inputs)]
+                try:
+                    result = _run(self.root, command, *args, stdout=subprocess.PIPE)
+                finally:
+                    shutil.copyfileobj(log, sys.stderr)
+                log.seek(0)
+                _check_combination(log, len(keys), len(inputs))
         words = {i: w for w, i in self.vocabulary.items()}
         remaining = keys.copy()
         output = {}
