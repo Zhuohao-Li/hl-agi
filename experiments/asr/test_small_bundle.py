@@ -16,6 +16,27 @@ def test_syntax_requires_lattice_calibration(tmp_path):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_syntax=True)
 
 
+def test_atomic_rebuild_cannot_relabel_prepared_assets(tmp_path, monkeypatch):
+    from experiments.asr import small_en
+
+    app, new, work = (tmp_path / n for n in ("recognizer.pyz", "new.pyz", "work"))
+    for path, version in ((app, b"old"), (new, b"new")):
+        with ZipFile(path, "w") as archive:
+            archive.writestr("en_graph/version", version)
+    original = small_run._key(app)
+
+    def replace_while_building(name, work, seeds, bin_dir):
+        assert (seeds / "en_graph/version").read_bytes() == b"old"
+        new.replace(app)
+
+    monkeypatch.setattr(small_run, "_graph", replace_while_building)
+    monkeypatch.setattr(small_en, "unpack", lambda *_: None)
+    small_run.prepare(app, work, ["en"], tmp_path)
+    assert (work / ".ready").read_text().split() == [original, "en"]
+    with pytest.raises(ValueError, match="Wrong package"):
+        small_run.listen(app, work, "en", [])
+
+
 def _assets(path):
     for name in (
         "recipes/egs/wsj/s5/utils/mkgraph.sh",

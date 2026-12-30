@@ -75,14 +75,18 @@ def prepare(app, work, langs, bin_dir, jobs=1):
     work.mkdir(parents=True)
     with TemporaryDirectory(dir=work) as tmp:
         seeds = Path(tmp)
-        with ZipFile(app) as archive:
+        # A build can atomically replace the path while the decoder compiles
+        # HCLG. Hash the exact file descriptor that supplied the seeds.
+        with app.open("rb") as stream, ZipFile(stream) as archive:
+            stream.seek(0)
+            key = hashlib.file_digest(stream, "sha256").hexdigest()
             for item in archive.namelist():
                 if item.startswith("recipes/"):
                     path = Path(archive.extract(item, work))
                     if "/wsj/s5/" in item:
                         path.chmod(0o755)
                 elif item in models or item.startswith(tuple(f"{lang}_" for lang in langs)):
-                    path = Path(archive.extract(item, tmp))
+                    path = Path(archive.extract(item, seeds))
                     if item.endswith((".sat", ".kn")):
                         data = path.read_bytes()
                         restored = small_storage.restore(item, data)
@@ -97,7 +101,7 @@ def prepare(app, work, langs, bin_dir, jobs=1):
                 continue
             codec = small_en if lang == "en" else small_zh
             codec.unpack(seeds / f"{lang}_lm", work / "kaldi" / ROOTS[lang], bin_dir)
-    (work / ".ready").write_text(" ".join([_key(app), *langs]) + "\n")
+    (work / ".ready").write_text(" ".join([key, *langs]) + "\n")
 
 
 def listen(app, work, lang, wavs, *, same_speaker=False):
