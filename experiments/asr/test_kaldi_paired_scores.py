@@ -22,6 +22,7 @@ def load(split):
     [
         ("dev", 12, (501, 102, 107, 96, 93), (188, 95, 93, 94, 86)),
         ("validation", 36, (697, 153, 143, 131, 106), (553, 140, 118, 125, 114)),
+        ("check", 40, (867, 198, 189, 176, 153), (590, 171, 167, 147, 138)),
     ],
 )
 def test_paired_totals(split, n, english, mandarin):
@@ -34,3 +35,16 @@ def test_paired_totals(split, n, english, mandarin):
         ):
             assert all(int(r[key]) >= int(key == "reference") for r in rows)
             assert sum(int(r[key]) for r in rows) == count
+
+
+def test_check_baselines_identical_by_utterance():
+    with (HERE / "kaldi-check.csv").open() as stream:
+        original = {
+            (row["lang"], row["id"]): (
+                row["reference"],
+                row["large_fused" if row["lang"] == "en" else "direct_vote"],
+            )
+            for row in csv.DictReader(stream)
+        }
+    paired = {(r["lang"], r["id"]): (r["reference"], r["seed"]) for r in load("check")}
+    assert paired == original
