@@ -63,6 +63,7 @@ def test_same_confirmation_recordings_and_references(lang, expected):
         ),
         ("wide", "zh", {"scaled": 349, "gate": 362, "fourgram": 302, "blend": 267}),
         ("corpus", "zh", {"scaled": 332, "gate": 323, "fourgram": 274, "blend": 248}),
+        ("context", "zh", {"scaled": 290, "gate": 281, "fourgram": 235, "blend": 228}),
     ],
 )
 def test_wider_models_have_exactly_the_same_utterances(system, lang, counts):
