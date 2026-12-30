@@ -40,6 +40,59 @@ MODULES = (
 )
 
 
+def _runtime_modules(assets):
+    """Drop only lazy imports that cannot be reached from these deployment seeds."""
+    from . import small_lex, small_zh
+
+    def prefix(path, size=4):
+        if path.is_symlink() or not path.is_file():
+            return b""
+        with path.open("rb") as f:
+            return f.read(size)
+
+    # The zipapp has no causal command. Keep the registration order deterministic.
+    omit = {"kaldi_causal"}
+    graph = assets / "en_graph"
+    if not (graph / "calibrate").is_file():
+        omit.add("kaldi_calibration")
+    if not any((graph / name).is_file() for name in ("tri.bin", "special.bin")):
+        omit.add("kaldi_tiny")
+        # The tiny topic reranker shares Syntax's posterior reader.
+        if not (graph / "syntax.bin").is_file():
+            omit.add("kaldi_syntax")
+    if not (assets / "zh_lm" / small_zh.PRIOR).is_file():
+        omit.add("small_zh_prior")
+    if prefix(assets / "en_lm/english.lm") in (b"EN4A", b"EN4B"):
+        omit.add("small_en_entropy")
+
+    # The context stream is bound to a vocabulary and LM by a 36-byte header.
+    pairs = graph / small_lex.PAIRS
+    if not pairs.is_file():
+        omit.update(("small_context", "small_extended", "small_compact_context"))
+    else:
+        head = prefix(pairs, 42)
+        if head[:4] in (b"CTX1", b"CTX2"):
+            if head[36:40] == b"CTX4":
+                omit.add("small_compact_context")
+            elif head[36:] == b"\xfd7zXZ\0":
+                omit.update(("small_extended", "small_compact_context"))
+
+    # GMC4 imports GMC3 helpers. Both languages and the second Mandarin model
+    # can choose different codecs. For unrecognized seeds, keep every decoder.
+    models = {prefix(path) for path in (assets / "acoustic").glob("*.sat")}
+    if models and all(
+        tag.startswith((b"x", b"BZh")) or tag in (b"GMC3", b"GMC4", b"PRD1", b"PRD2", b"HLR1")
+        for tag in models
+    ):
+        if b"GMC4" not in models:
+            omit.add("small_lattice")
+        if not models.intersection((b"GMC3", b"GMC4")):
+            omit.add("small_centroids")
+        if not models.intersection((b"PRD1", b"PRD2")):
+            omit.add("small_fidelity")
+    return tuple(name for name in MODULES if name not in omit)
+
+
 def _write(app, assets, *, max_bytes=None):
     """Store the sources verbatim and reject a package even one byte over budget."""
     from . import small_graph_storage, small_storage
@@ -48,7 +101,7 @@ def _write(app, assets, *, max_bytes=None):
         z.writestr(ZipInfo("__main__.py"), b"from experiments.asr.small_run import main\nmain()\n")
         for pkg in ("experiments", "experiments/asr"):
             z.writestr(ZipInfo(f"{pkg}/__init__.py"), b"")
-        for name in MODULES:
+        for name in _runtime_modules(assets):
             src = kaldi_pack.SOURCE / f"{name}.py"
             z.writestr(ZipInfo(f"experiments/asr/{src.name}"), src.read_bytes())
         for f in sorted(assets.rglob("*")):
