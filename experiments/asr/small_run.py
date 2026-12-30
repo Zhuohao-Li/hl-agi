@@ -68,7 +68,7 @@ def _graph(name, work, seeds, bin_dir):
 
 def prepare(app, work, langs, bin_dir, jobs=1):
     """Expand only requested languages. A failed build cannot serve as a ready cache."""
-    from . import small_en, small_lex, small_storage, small_zh
+    from . import small_en, small_graph_storage, small_lex, small_storage, small_zh
 
     names = [name for lang in langs for name in LANGUAGES[lang]]
     models = {f"acoustic/{name}.{kind}" for name in names for kind in ("sat", "basis")}
@@ -92,6 +92,7 @@ def prepare(app, work, langs, bin_dir, jobs=1):
                         restored = small_storage.restore(item, data)
                         if restored is not data:
                             path.write_bytes(restored)
+        small_graph_storage.restore_graphs(seeds)
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             tasks = [pool.submit(_graph, n, work, seeds, bin_dir) for n in names]
             for task in tasks:

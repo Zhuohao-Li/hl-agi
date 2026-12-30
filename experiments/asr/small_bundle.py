@@ -20,6 +20,7 @@ MODULES = (
     "small_en_entropy",
     "small_graph",
     "small_graph_en",
+    "small_graph_storage",
     "small_graph_zh",
     "small_lex",
     "small_run",
@@ -31,7 +32,7 @@ MODULES = (
 
 def _write(app, assets):
     """Store the sources verbatim and reject a package even one byte over budget."""
-    from . import small_storage
+    from . import small_graph_storage, small_storage
 
     with ZipFile(app, "w") as z:
         z.writestr(ZipInfo("__main__.py"), b"from experiments.asr.small_run import main\nmain()\n")
@@ -45,7 +46,8 @@ def _write(app, assets):
                 raise ValueError("Deployment assets must not contain symlinks")
             if f.is_file():
                 name = f.relative_to(assets).as_posix()
-                z.writestr(ZipInfo(name), small_storage.store(name, f.read_bytes()))
+                content = small_graph_storage.store(name, f.read_bytes(), assets)
+                z.writestr(ZipInfo(name), small_storage.store(name, content))
     return small_run.sizes(app)
 
 
