@@ -34,3 +34,33 @@ def test_same_confirmation_recordings_and_references(lang, expected):
     assert identities(rows) == identities(load("kaldi-scale-confirm.csv"))
     for k, total in expected.items():
         assert sum(int(row[k]) for row in rows) == total
+
+
+@pytest.mark.parametrize(
+    "lang,counts",
+    [
+        (
+            "en",
+            {
+                "full18": 466,
+                "full18_mix": 436,
+                "fourgram18": 381,
+                "fourgram18_mix": 340,
+                "single": 366,
+            },
+        ),
+        ("zh", {"scaled": 349, "gate": 362, "fourgram": 302, "blend": 267}),
+    ],
+)
+def test_wider_models_have_exactly_the_same_utterances(lang, counts):
+    def read(system):
+        with Path(__file__).with_name(f"kaldi-{system}-{lang}-confirm.csv").open() as f:
+            return list(csv.DictReader(f))
+
+    tree, wide = read("tree"), read("wide")
+    assert len(wide) == len(tree)
+    for x, y in zip(tree, wide, strict=True):
+        for key in ("id", "reference", "lang", "split"):
+            assert x[key] == y[key]
+    for column, expected in counts.items():
+        assert sum(int(r[column]) for r in wide) == expected
