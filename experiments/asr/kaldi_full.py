@@ -106,6 +106,15 @@ def _filter(archive, words, output):
     )
 
 
+def verify_archive(archive):
+    """Check the published OpenSLR training archive before deriving any tables."""
+    with archive.open("rb") as stream:
+        digest = file_digest(stream, "md5").hexdigest()
+    if digest != CHECKSUMS.get(archive.name):
+        raise ValueError("Unexpected OpenSLR 11 archive or checksum")
+    return digest
+
+
 def build(root=BASE / "en", archive=None, *, fourgram=False) -> Path:
     """Compile with the original word IDs, keeping trigrams and four-grams apart."""
     root = Path(root).resolve()
@@ -116,10 +125,7 @@ def build(root=BASE / "en", archive=None, *, fourgram=False) -> Path:
         if not archive.is_file():
             raise FileNotFoundError("Run python -m experiments.asr.kaldi_full_download first")
     archive = kaldi_large.prepare() if archive is None else Path(archive).resolve()
-    with archive.open("rb") as stream:
-        digest = file_digest(stream, "md5").hexdigest()
-    if digest != CHECKSUMS.get(archive.name):
-        raise ValueError("Unexpected OpenSLR 11 archive or checksum")
+    digest = verify_archive(archive)
     base = root / "data/lang"
     words = base / "words.txt"
     ids = dict(row.split() for row in words.read_text(encoding="utf-8").splitlines())

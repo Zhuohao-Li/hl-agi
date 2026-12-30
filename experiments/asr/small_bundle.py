@@ -118,6 +118,10 @@ def build(
         raise ValueError("Expected an integer English quantization step in [1, 250]")
     if output.suffix != ".pyz" or output.is_symlink():
         raise ValueError("Choose a regular .pyz output")
+    if word_pairs or english_syntax:
+        from . import kaldi_full
+
+        kaldi_full.verify_archive(kaldi_full.FOURGRAM)
     output.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory(dir=output.parent) as tmp:
         assets = Path(tmp) / "assets"
@@ -169,8 +173,6 @@ def build(
                     if english_syntax:
                         _pack_syntax(assets / "en_graph", root / "data/lang_books/words.txt")
                     if word_pairs:
-                        from . import kaldi_full
-
                         small_lex.pack_pairs(
                             kaldi_full.FOURGRAM,
                             assets / "en_graph",

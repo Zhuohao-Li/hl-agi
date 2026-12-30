@@ -16,6 +16,23 @@ def test_syntax_requires_lattice_calibration(tmp_path):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_syntax=True)
 
 
+@pytest.mark.parametrize("option", ["word_pairs", "english_syntax"])
+def test_training_tables_check_the_archive_before_packing(tmp_path, monkeypatch, option):
+    from experiments.asr import kaldi_full
+
+    archive = tmp_path / "4-gram.arpa.gz"
+    archive.write_bytes(b"wrong source")
+    monkeypatch.setattr(kaldi_full, "FOURGRAM", archive)
+    with pytest.raises(ValueError, match="checksum"):
+        small_bundle.build(
+            tmp_path / "model.pyz",
+            48_000_000,
+            lexicon=tmp_path / "lexicon",
+            calibration="fast",
+            **{option: True},
+        )
+
+
 def test_atomic_rebuild_cannot_relabel_prepared_assets(tmp_path, monkeypatch):
     from experiments.asr import small_en
 
