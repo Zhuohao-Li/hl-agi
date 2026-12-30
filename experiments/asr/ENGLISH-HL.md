@@ -52,3 +52,55 @@ uv run --with pyarrow==19.0.1 --with soundfile==0.13.1 \
 在旧版双语构建命令上追加 `--english-entropy --english-bytes 34000000`。已量化的词组分数和回退权重保持不变。编码器先按较短历史的条件概率给后继词编号，再按差分、概率和分支数对整数符号做熵编码。解码只依赖包内数据。
 
 在同一份旧版词表上，英文重排种子从 46,368,668 字节降到 33,809,618 字节。两种编码重建出的基础 G.carpa 的 SHA-256 都是 `6f28354e3ec6f56e1445285fd8b3a9f83a168173bae5fd6fa048a7081a479389`。三份声学参数按同一状态内的整数均值预测并保存残差，普通话语言表按较短上下文的分支数重排。后四项合计再节省 6,009,552 字节，计入新增源码后以最终 pyz 大小为准。
+
+## 固定 100 小时声学数据，比较候选重排
+
+按[原文的 HL 思路](https://trinkle23897.github.io/beating-neural-nets/)把语音知识写成可审计的规则，数据负责估计代价。候选格保留了不同的断词和发音路径。重排分三步。
+
+1. 把每条弧展开到唯一的前三词历史。用声学、发音、词形、词频和四阶回退代价等 17 项修正弧分数，再按预期词错误最小化决策。权重由 practice 上每句最多 64 条候选之间的差异做加权岭回归得到。拟合时加入第 18 项整体编辑风险，部署只需前 17 个数。[拟合代码](kaldi_calibration_fit.py)检查 636 条参考文本的摘要。
+2. 用初次决策中连续元音字母组的数量估计语速，每秒至少 4 组时将适配前后的候选格按 1 比 4 混合。没有成功估计适配变换的短句走原回退路径。全程只用当前音频。
+3. 在后验接近的候选间，检查替换词和其后三词的词类转移概率。高频功能词单独成类，其余词按训练语料左右近邻分组，共 160 类。再检查同句中距离 2 至 12 词的共现证据。语义表从 [OpenSLR 11](https://www.openslr.org/11/) 训练文本的远距离词对计数求主成分，每词保留 16 个有符号字节。无神经网络。
+
+[逐句错误数](english-hl-probe.csv)记录 413 句、8,089 个参考词的开发实验。表中第二列明确比较起点，改变声学参数后重新生成候选。
+
+| 列 | 比较起点和改动 | 错词 | WER |
+| --- | --- | ---: | ---: |
+| v5 | 上一版双语包，4 轮 bMMI | 719 | 8.8886% |
+| arc_fast | v5 加弧校准和语速判断 | 700 | 8.6537% |
+| class100 | arc_fast 加词类转移 | 690 | 8.5301% |
+| smbr | v5 单独增加一轮状态级最小贝叶斯风险估计 | 691 | 8.5425% |
+| phrases | smbr 加前三步中的弧校准、语速、100 小时词类计数，以及 3,900 万条二至四元词组 | 672 | 8.3076% |
+| topic | phrases 换用 460 小时训练转写估计词类转移，加同句语义 | 659 | 8.1469% |
+| extended | topic 扩充稀有词上下文，允许等音的分词和合词 | 654 | 8.0851% |
+
+从 v5 到 extended，27 位读者的错词数减少，4 位不变，9 位增加。按读者成对重采样 10,000 次，WER 降幅的 95% 分位区间为 0.38 至 1.19 个百分点。这里多次比较过方案，区间仅用于描述样本差异。要在这组录音上低于 8%，最多允许错 647 个词。正式测试集单独评估。
+
+### 复跑 extended
+
+先完成上面的训练文本准备和[上一版双语训练](BILINGUAL.md#构建和听写)。此处只用 460 小时的转写估计词类转移，声学估计沿用 100 小时的分母格。共现计数需要 C++17 和 zlib。训练文本的 [MD5](https://www.openslr.org/resources/11/checksum.md5) 为 `c83c64c726a1aedfe65f80aa311de402`。
+
+```sh
+D=runs/english-hl
+A=runs/acoustic-trial
+.venv/bin/python -m experiments.asr.small_smbr "$A/en" "$D/smbr" --jobs 4
+curl -fL --retry 5 -C - https://www.openslr.org/resources/11/librispeech-lm-norm.txt.gz \
+  -o "$D/librispeech-lm-norm.txt.gz"
+.venv/bin/python -m experiments.asr.small_bundle "$D/probe.pyz" \
+  --lexicon runs/adapted/librispeech-lexicon.txt \
+  --mmi "$D/smbr" --mmi-zh "$A/zh" --refine-zh \
+  --english-predictive --english-bytes 48000000 --extended-pairs \
+  --calibrate-en fast --english-syntax --syntax-hours 460 \
+  --english-topic "$D/librispeech-lm-norm.txt.gz"
+.venv/bin/python -I "$D/probe.pyz" prepare "$D/cache" --jobs 2
+.venv/bin/python -m experiments.asr.kaldi_clean_eval \
+  "$D/cache/kaldi" "$D" probe "$D/smbr-search" --jobs 2 --output "$D/extended.csv"
+.venv/bin/python -m experiments.asr.kaldi_clean_compare probe \
+  --run v5 "$D/base.csv" --run extended "$D/extended.csv"
+```
+
+要从原始开发集重估 17 个系数，将上文准备数据和搜索两条命令中的 `probe` 改成 `practice`，以 v5 的缓存执行 `--stage decode`，将工作目录换为 `"$D/old-practice"`。再运行下列命令。
+
+```sh
+.venv/bin/python -m experiments.asr.kaldi_calibration_fit \
+  --from-search "$A/bilingual-cache/kaldi" "$D" "$D/old-practice"
+```
