@@ -57,6 +57,12 @@ def test_official_histogram_distinguishes_utterance_mean_and_total_rate(
     ]
     with main.open() as f:
         assert next(csv.DictReader(f))["final"] == "4"
+    argv.append("--per-wav")
+    bench.main()
+    for path in (main, histogram):
+        with path.open() as f:
+            assert next(csv.DictReader(f))["features"] == "per-wav"
+    argv.pop()
     argv.append("--sessions")
     bench.main()
     assert "offline-speaker" in histogram.read_text()
@@ -318,6 +324,52 @@ def test_offline_session_has_own_statistics_and_cannot_replay_as_isolated(tmp_pa
     (work / "session/spk2utt").write_text("session-0001 a\n")
     with pytest.raises(ValueError, match="Changed session"):
         bench.recognize(base, lang, split, work, nj=1, sessions=True, stage="score")
+
+
+@pytest.mark.parametrize(("language", "batch"), [("zh", False), ("en", True)])
+def test_individual_features_only_for_isolated_english(tmp_path, monkeypatch, language, batch):
+    args = setup(tmp_path, language, monkeypatch)
+    with pytest.raises(ValueError, match="isolated English"):
+        bench.recognize(*args, nj=1, sessions=batch, per_wav=True)
+
+
+def test_individual_features_must_match_in_all_stages(tmp_path, monkeypatch):
+    from experiments.asr import kaldi_independent
+
+    base, lang, split, old = setup(tmp_path, "en", monkeypatch)
+    calls = []
+
+    def extract(data, target, config, *, reuse):
+        assert data == bench.BASE / lang / "data" / split
+        assert config == base / bench.PRIMARY[lang] / "conf/mfcc.conf"
+        calls.append(reuse)
+        if not reuse:
+            shutil.copytree(data, target)
+            (target / "source.sha256").write_text("fresh")
+        return target.resolve()
+
+    def adapt(root, *args, **options):
+        assert options["first_pass"]
+        path = root / "exp/sat/decode_direct_confirm"
+        assert path.with_suffix(".si").samefile(old / "primary/exp/sat/decode_direct_confirm.si")
+        path.mkdir()
+        for name in ("lat.1.gz", "num_jobs", "trans.1"):
+            (path / name).write_text("1\n")
+
+    monkeypatch.setattr(kaldi_independent, "prepare", extract)
+    monkeypatch.setattr(bench.kaldi_full, "gated", lambda *_: {"a": []})
+    (base / bench.PRIMARY[lang] / "data/lang_fourgram").mkdir()
+    bench.recognize(base, lang, split, old, nj=1, per_wav=True, stage="decode")
+    monkeypatch.setattr(bench.kaldi_decode, "decode", adapt)
+    work = tmp_path / "second"
+    bench.recognize(base, lang, split, work, nj=1, per_wav=True, first_pass=old)
+    assert bench.recognize(base, lang, split, work, nj=1, per_wav=True, stage="score") == {"a": []}
+    assert calls == [False, True, True]
+    with pytest.raises(ValueError, match="Changed"):
+        bench.recognize(base, lang, split, work, nj=1, stage="score")
+    (old / "per-wav/source.sha256").write_text("mismatch")
+    with pytest.raises(ValueError, match="Changed"):
+        bench.recognize(base, lang, split, work, nj=1, per_wav=True, stage="score")
 
 
 def test_first_pass_checksums_and_basis_invalidation(tmp_path, monkeypatch):

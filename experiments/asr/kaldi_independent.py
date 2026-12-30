@@ -1,0 +1,132 @@
+"""English evaluation features matching a fresh single-WAV listen per row."""
+
+import hashlib
+import re
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import kaldi_listen, kaldi_setup
+
+BIN = kaldi_setup.BASE / "env/bin"
+ENV = {
+    "PATH": str(BIN),
+    "LC_ALL": "C",
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+}
+_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+_LOCAL = re.compile(r"/[A-Za-z0-9_./-]+")
+
+
+def _table(path):
+    rows = {}
+    for line in path.read_text().splitlines():
+        key, value = line.split(maxsplit=1)
+        if not _KEY.fullmatch(key) or key in rows:
+            raise ValueError(f"Invalid or repeated key in {path}")
+        rows[key] = value
+    return rows
+
+
+def _write(path, rows):
+    path.write_text("".join(f"{key} {rows[key]}\n" for key in sorted(rows)))
+
+
+def _inputs(data):
+    wavs, utt, spk = (_table(data / key) for key in ("wav.scp", "utt2spk", "spk2utt"))
+    if (
+        not wavs
+        or wavs.keys() != utt.keys()
+        or len(utt) != len(spk)
+        or any(spk.get(speaker) != key for key, speaker in utt.items())
+    ):
+        raise ValueError("Expected a separate speaker key per utterance")
+    # Kaldi scp permits shell pipes and byte offsets. Accept plain local WAVs only.
+    for value in wavs.values():
+        path = Path(value)
+        if not _LOCAL.fullmatch(value) or path.suffix.lower() != ".wav" or not path.is_file():
+            raise ValueError("Expected a plain absolute WAV path")
+        kaldi_listen._validate(path)
+    return wavs, utt, spk
+
+
+def _digest(wavs, config):
+    result = hashlib.sha256(config.read_bytes())
+    for key in sorted(wavs):
+        result.update(key.encode() + b"\0")
+        with Path(wavs[key]).open("rb") as stream:
+            result.update(hashlib.file_digest(stream, "sha256").digest())
+    return result.hexdigest()
+
+
+def prepare(data, target, config, *, reuse=False):
+    """Preserve anonymized IDs. Never import annotations or existing features."""
+    if not reuse and (target.exists() or target.is_symlink()):
+        raise FileExistsError(target)
+    target = target.resolve()
+    if not _LOCAL.fullmatch(str(target)):
+        raise ValueError("Expected a simple Kaldi output path")
+    wavs, utt, spk = _inputs(data)
+    config = config.resolve(strict=True)
+    digest = _digest(wavs, config)
+    tables = {"wav.scp": wavs, "utt2spk": utt, "spk2utt": spk}
+    if reuse:
+        if (target / "source.sha256").read_text().strip() != digest or any(
+            _table(target / name) != rows for name, rows in tables.items()
+        ):
+            raise ValueError("Changed source recordings, groups or MFCC config")
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent) as stage:
+        work = Path(stage) / "data"
+        work.mkdir()
+
+        def run(tool, *args, stdin=b"", stdout=subprocess.DEVNULL):
+            subprocess.run(
+                [BIN / tool, *args],
+                input=stdin,
+                stdout=stdout,
+                stderr=subprocess.PIPE,
+                cwd=work,
+                env=ENV,
+                check=True,
+            )
+
+        for name, rows in tables.items():
+            _write(work / name, rows)
+        # Each process starts its dither RNG exactly once. Only compression and
+        # single-utterance CMVN are shared. No legacy shell commands are sourced.
+        raw = work / "raw.ark"
+        with raw.open("wb") as stream:
+            for key, path in sorted(wavs.items()):
+                run(
+                    "compute-mfcc-feats",
+                    f"--config={config}",
+                    "scp:-",
+                    "ark:-",
+                    stdin=f"{key} {path}\n".encode(),
+                    stdout=stream,
+                )
+        run("copy-feats", "--compress=true", "ark:raw.ark", "ark,scp:feats.ark,feats.scp")
+        raw.unlink()
+        run(
+            "compute-cmvn-stats",
+            "--spk2utt=ark:spk2utt",
+            "scp:feats.scp",
+            "ark,scp:cmvn.ark,cmvn.scp",
+        )
+        for name, expected in (("feats", utt), ("cmvn", spk)):
+            scp = work / f"{name}.scp"
+            rows = _table(scp)
+            if rows.keys() != expected.keys() or any(
+                not re.fullmatch(rf"{name}\.ark:[0-9]+", value) for value in rows.values()
+            ):
+                raise ValueError(f"Incomplete or malformed {name} archive")
+            _write(scp, {key: target / value for key, value in rows.items()})
+        if _digest(wavs, config) != digest:
+            raise ValueError("Inputs changed while extracting features")
+        (work / "source.sha256").write_text(digest + "\n")
+        work.rename(target)
+    return target

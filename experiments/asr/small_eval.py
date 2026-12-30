@@ -5,6 +5,7 @@ after restoring the package. Use zh --blend for both Mandarin acoustic fits.
 Use --split validation to check a second development sample without a full-size comparator.
 Use --stage decode --work DIR to run the acoustic search first. --stage score
 can then use new language tables, after verifying input and result file digests.
+Use --per-wav on isolated English to match the feature extraction of separate listen calls.
 The decoder receives no references, corpus IDs, old lattices or original model files.
 """
 
@@ -75,6 +76,8 @@ def _inputs(models, data, nj, lang):
     paths = {
         name: data / name for name in ("wav.scp", "utt2spk", "spk2utt", "feats.scp", "cmvn.scp")
     }
+    if (data / "source.sha256").is_file():
+        paths["source.sha256"] = data / "source.sha256"
     for name in ("feats.scp", "cmvn.scp"):
         for line in (data / name).read_text().splitlines():
             ark, offset = line.split(maxsplit=1)[1].rsplit(":", 1)
@@ -223,7 +226,17 @@ def _bases(models, sessions):
 
 
 def recognize(
-    base, lang, split, work, *, blend=False, nj=8, stage="both", sessions=False, first_pass=None
+    base,
+    lang,
+    split,
+    work,
+    *,
+    blend=False,
+    nj=8,
+    stage="both",
+    sessions=False,
+    first_pass=None,
+    per_wav=False,
 ):
     if lang not in PRIMARY or split not in SPLITS or nj < 1:
         raise ValueError("Expected a language, evaluation split and positive job count")
@@ -235,7 +248,9 @@ def recognize(
     if first_pass and (sessions or stage == "score"):
         raise ValueError("First-pass reuse requires a new isolated decode")
     data = BASE / lang / "data" / split
-    return _search(base, data, lang, split, work, nj, stage, blend, sessions, first_pass)
+    return _search(
+        base, data, lang, split, work, nj, stage, blend, sessions, first_pass, per_wav=per_wav
+    )
 
 
 def _record(models, data, lang, split, nj, sessions):
@@ -255,12 +270,38 @@ def verify_search(models, data, lang, split, work, nj, *, sessions=False):
         raise ValueError("Changed models, features or lattices. Rerun the acoustic decode")
 
 
-def _search(base, data, lang, split, work, nj, stage, blend=False, sessions=False, first_pass=None):
+def _search(
+    base,
+    data,
+    lang,
+    split,
+    work,
+    nj,
+    stage,
+    blend=False,
+    sessions=False,
+    first_pass=None,
+    *,
+    per_wav=False,
+):
     """Share the reference-free search and provenance checks with dev-clean."""
     models = {"primary": base / PRIMARY[lang]}
     if blend:
         models["secondary"] = base / "tree/zh"
     stamp = work / "decode.json"
+    if per_wav:
+        from . import kaldi_independent
+
+        if lang != "en" or sessions:
+            raise ValueError("--per-wav requires isolated English speech")
+        if first_pass:
+            kaldi_refresh.link(first_pass / "per-wav", work / "per-wav")
+        data = kaldi_independent.prepare(
+            data,
+            work / "per-wav",
+            models["primary"] / "conf/mfcc.conf",
+            reuse=stage == "score" or first_pass is not None,
+        )
     if sessions:
         data = _session_data(models["primary"], data, lang, work, reuse=stage == "score")
     if stage != "score":
@@ -375,6 +416,9 @@ def main():
     p.add_argument("--split", choices=SPLITS, default="confirm")
     p.add_argument("--blend", action="store_true", help="Use both Mandarin acoustic models")
     p.add_argument("--sessions", action="store_true", help="Offline batch adaptation per speaker")
+    p.add_argument(
+        "--per-wav", action="store_true", help="Start a fresh English MFCC process per WAV"
+    )
     p.add_argument("--first-pass", type=Path, help="Reuse verified isolated SI lattices only")
     p.add_argument("--nj", type=int, default=8)
     p.add_argument("--work", type=Path, help="Keep the new decoder workspace for inspection")
@@ -408,6 +452,7 @@ def main():
             stage=args.stage,
             sessions=args.sessions,
             first_pass=args.first_pass,
+            per_wav=args.per_wav,
         )
         if hyps is None:
             print(f"Recorded {args.lang} {args.split} decode in {work}")
@@ -417,8 +462,14 @@ def main():
         if args.sessions:
             for row in rows:
                 row["protocol"] = "offline-speaker"
+        if args.per_wav:
+            for row in rows:
+                row["features"] = "per-wav"
         if histogram is not None:
             counts, exact, mean = _distribution(histogram, args.lang, args.sessions)
+            if args.per_wav:
+                for row in counts:
+                    row["features"] = "per-wav"
             _write_csv(args.histogram, counts)
             print(f"Exact transcripts {exact}/{len(hyps)}, unweighted mean error rate {mean:.4%}")
         _write_csv(args.output, rows)

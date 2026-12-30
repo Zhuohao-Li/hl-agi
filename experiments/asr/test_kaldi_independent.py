@@ -1,0 +1,70 @@
+"""The per-WAV feature path must never read reference data or execute WAV scripts."""
+
+import wave
+
+import pytest
+
+from experiments.asr import kaldi_independent as independent
+
+
+@pytest.fixture
+def example(tmp_path):
+    audio = tmp_path / "same.wav"
+    with wave.open(str(audio), "wb") as f:
+        f.setparams((1, 2, 16000, 0, "NONE", ""))
+        f.writeframes(bytes(8000))
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "wav.scp").write_text(f"b {audio}\na {audio}\n")
+    (data / "spk2utt").write_text("s1 a\ns2 b\n")
+    (data / "utt2spk").write_text("a s1\nb s2\n")
+    config = tmp_path / "mfcc.conf"
+    config.write_text("--use-energy=false\n")
+    return data, tmp_path / "out", config
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("wav.scp", "a echo 1 |\nb /value.wav\n"),
+        ("wav.scp", "a local.wav\nb /value.wav\n"),
+        ("wav.scp", "a one.wav\na two.wav\n"),
+        ("spk2utt", "s1 a b\n"),
+        ("utt2spk", "a s1\nb s1\n"),
+    ],
+)
+def test_invalid_sources_do_not_start_processes(example, name, value, monkeypatch):
+    data, dest, config = example
+    (data / name).write_text(value)
+    monkeypatch.setattr(independent.subprocess, "run", lambda *a, **kw: pytest.fail("started"))
+    with pytest.raises(ValueError):
+        independent.prepare(data, dest, config)
+    assert not dest.exists()
+
+
+@pytest.mark.skipif(
+    not (independent.BIN / "compute-mfcc-feats").exists(), reason="Requires local Kaldi"
+)
+def test_same_wav_at_different_positions_has_identical_features_and_cmvn(example):
+    data, dest, config = example
+    independent.prepare(data, dest, config)
+    for name in ("feats", "cmvn"):
+        scp = independent._table(dest / f"{name}.scp")
+        (a, start), (b, middle) = [v.rsplit(":", 1) for v in scp.values()]
+        assert a == b == str(dest / f"{name}.ark")
+        archive = (dest / f"{name}.ark").read_bytes()
+        # Two equal-length keys, each followed by a space and a Kaldi object.
+        assert archive[int(start) : int(middle) - int(start)] == archive[int(middle) :]
+    with pytest.raises(FileExistsError):
+        independent.prepare(data, dest, config)
+    assert independent.prepare(data, dest, config, reuse=True) == dest
+    original = config.read_bytes()
+    config.write_text("--use-energy=true\n")
+    with pytest.raises(ValueError, match="Changed"):
+        independent.prepare(data, dest, config, reuse=True)
+    config.write_bytes(original)
+    with (data.parent / "same.wav").open("r+b") as f:
+        f.seek(-1, 2)
+        f.write(b"\x01")
+    with pytest.raises(ValueError, match="Changed"):
+        independent.prepare(data, dest, config, reuse=True)

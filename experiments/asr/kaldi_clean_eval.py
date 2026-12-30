@@ -53,6 +53,7 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--stage", choices=("decode", "score", "both"), default="both")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--per-wav", action="store_true", help="Match individual listen calls")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.jobs < 1 or (args.stage != "decode" and args.output is None):
@@ -61,7 +62,14 @@ def main():
     data = args.development.resolve() / split / "data" / split
     check_speakers(data, kaldi_clean_dev.SPLITS[split][0])
     predictions = small_eval._search(
-        args.base.resolve(), data, "en", split, args.work.resolve(), args.jobs, args.stage
+        args.base.resolve(),
+        data,
+        "en",
+        split,
+        args.work.resolve(),
+        args.jobs,
+        args.stage,
+        per_wav=args.per_wav,
     )
     if predictions is not None:
         rows = score(data, split, predictions)
