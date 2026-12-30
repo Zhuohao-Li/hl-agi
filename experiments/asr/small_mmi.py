@@ -1,7 +1,8 @@
-"""Train a compact English boosted-MMI GMM from the deep SAT training workspace."""
+"""Train a compact boosted-MMI GMM from English deep or Mandarin context SAT."""
 
 import argparse
 import gzip
+import hashlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,10 +12,16 @@ from . import kaldi_setup, small_acoustic
 SCRIPT = Path(__file__).with_name("kaldi_mmi.sh")
 GRAPH = "variants/en/deep/expand/exp/sat"
 TRAIN = "deep/en"
+# The final context SAT alignment pass (iteration 13) rejected these two train clips.
+# Only these exact key/length pairs may be absent. A new fit needs a new audit.
+ZH_MISSING = {b"S0022-017475": 452, b"S0247-089137": 353}
+ZH_TEXT = "6dff6f8418eef370aed56cca830359e2454b6a3657345248ed0ca5cac796d07d"
+ZH_ALIGNED = "64a0cd3e85b04b41fcd3b276b18da562966888fa9bfb7c31abcd89a9642d76ee"
 
 
-def _check_alignments(source, tools):
-    """Refuse a partial training set or any speaker split with stale alignments."""
+def _check_alignments(source, tools, *, missing=None):
+    """Check every train key, including the lengths of any known SAT omissions."""
+    missing = missing or {}
     data, sat = source / "data/train", source / "exp/sat"
     nj = int((sat / "num_jobs").read_text())
     if nj <= 0:
@@ -42,7 +49,8 @@ def _check_alignments(source, tools):
                 [tools / "copy-int-vector", "ark:-", "ark,t:-"], input=archive.read()
             )
         aligned = [(row[0], len(row) - 1) for row in (l.split() for l in alignments.splitlines())]
-        if not actual or actual != aligned or any(n <= 0 for _, n in actual):
+        expected = [(k, n) for k, n in actual if k not in missing]
+        if not expected or expected != aligned or any(n <= 0 for _, n in actual):
             raise ValueError(f"Alignment mismatch in SAT shard {j}")
         for sid, n in actual:
             if sid in frames:
@@ -52,24 +60,58 @@ def _check_alignments(source, tools):
         ids = [row.split()[0] for row in (data / name).read_bytes().splitlines()]
         if len(ids) != len(frames) or set(ids) != frames.keys():
             raise ValueError(f"Incomplete training partition for {name}")
+    for key, length in missing.items():
+        if frames.pop(key, None) != length:
+            raise ValueError("Changed or absent SAT exclusion")
     return nj, len(frames), sum(frames.values())
 
 
-def prepare(base, work):
+def _filter_train(data, nj, missing):
+    """Preserve SAT speaker partitions and remove only audited unaligned rows."""
+    for folder in (data, *(data / f"split{nj}/{j}" for j in range(1, nj + 1))):
+        for name in ("text", "feats.scp", "utt2dur", "utt2spk", "wav.scp"):
+            path = folder / name
+            lines = path.read_bytes().splitlines(keepends=True)
+            path.write_bytes(b"".join(row for row in lines if row.split()[0] not in missing))
+        path = folder / "spk2utt"
+        rows = []
+        for row in path.read_bytes().splitlines():
+            speaker, *ids = row.split()
+            kept = [sid for sid in ids if sid not in missing]
+            if not kept:
+                raise ValueError("SAT exclusion removed an entire speaker")
+            rows.append(b" ".join([speaker, *kept]) + b"\n")
+        path.write_bytes(b"".join(rows))
+    # Kaldi regenerates older splits and would risk changing speaker-to-job mapping.
+    (data / f"split{nj}").touch()
+    digest = hashlib.sha256((data / "text").read_bytes()).hexdigest()
+    (data / "text.sha256").write_text(digest + "\n")
+    print(f"Filtered training text SHA-256 {digest}", flush=True)
+    return digest
+
+
+def prepare(base, work, lang="en"):
     """Use only existing train alignments. Keep all recipe writes private."""
-    source = base / TRAIN
-    sat, graph = source / "exp/sat", base / GRAPH
+    if lang not in ("en", "zh"):
+        raise ValueError("Expected en or zh")
+    source = base / (TRAIN if lang == "en" else "context/zh")
+    sat = source / "exp/sat"
+    graph = base / GRAPH if lang == "en" else sat
     stamp = (source / "train.sha256").read_bytes()
     if not stamp.strip() or any((p / ".complete").read_bytes() != stamp for p in (sat, graph)):
         raise ValueError("Inconsistent training manifest")
-    for name in ("tree", "final.mat", "final.mdl", "final.alimdl"):
-        if (sat / name).read_bytes() != (graph / name).read_bytes():
-            raise ValueError(f"Expanded graph disagrees with trained SAT model: {name}")
-    nj, clips, frames = _check_alignments(source, base / "env/bin")
+    if lang == "en":
+        for name in ("tree", "final.mat", "final.mdl", "final.alimdl"):
+            if (sat / name).read_bytes() != (graph / name).read_bytes():
+                raise ValueError(f"Expanded graph disagrees with trained SAT model: {name}")
+    elif hashlib.sha256((source / "data/train/text").read_bytes()).hexdigest() != ZH_TEXT:
+        raise ValueError("Changed AISHELL training partition")
+    missing = ZH_MISSING if lang == "zh" else {}
+    nj, clips, frames = _check_alignments(source, base / "env/bin", missing=missing)
     print(f"Verified {clips} train utterances, {frames} frames in {nj} jobs", flush=True)
 
     work.mkdir(parents=True)
-    kaldi_setup.configure(work, "en", base / "source", base / "env/bin")
+    kaldi_setup.configure(work, lang, base / "source", base / "env/bin")
     dest = work / "exp/sat"
     dest.mkdir(parents=True)
     shutil.copyfile(source / "train.sha256", work / "train.sha256")
@@ -90,22 +132,29 @@ def prepare(base, work):
     (dest / "graph_direct").symlink_to((graph / "graph_direct").resolve(strict=True))
     for folder in ("data/train", "data/lang"):
         shutil.copytree(source / folder, work / folder)
+    if missing and _filter_train(work / "data/train", nj, missing) != ZH_ALIGNED:
+        raise ValueError("Mismatched filtered training partition")
 
 
-def recipe(text):
-    """Limit denominator search expense for the 100 h fit, keeping all EBW updates."""
+def recipe(text, lang="en"):
+    """Limit denominator search expense, keeping all four EBW updates."""
     old = "--beam 10 --lattice-beam 5 --max-active 2500"
     if text.count(old) != 1:
         raise ValueError("Unexpected MMI recipe")
-    return text.replace(old, "--beam 8 --lattice-beam 4 --max-active 1250")
+    opts = (
+        "--beam 7 --lattice-beam 3 --max-active 950"
+        if lang == "zh"
+        else "--beam 8 --lattice-beam 4 --max-active 1250"
+    )
+    return text.replace(old, opts)
 
 
-def fit(base, work, jobs):
+def fit(base, work, jobs, lang="en"):
     if not 1 <= jobs <= 9:
         raise ValueError("Use 1–9 parallel jobs")
-    prepare(base, work)
+    prepare(base, work, lang)
     subprocess.run(
-        ["bash", "-c", recipe(SCRIPT.read_text()), SCRIPT, str(jobs)], cwd=work, check=True
+        ["bash", "-c", recipe(SCRIPT.read_text(), lang), SCRIPT, str(jobs)], cwd=work, check=True
     )
 
 
@@ -130,7 +179,27 @@ def _check_origin(sat, other):
             raise ValueError(f"SAT and MMI disagree on {name}")
 
 
-def export(base, work):
+def _payload(lang):
+    if lang not in ("en", "zh"):
+        raise ValueError("Expected en or zh")
+    return f"{lang}.sat"
+
+
+def _check_train(work, lang):
+    # train.sha256 remains the SAT lineage. The filtered text is a separate
+    # manifest for the subset used for both denominator search and EBW.
+    stamp = work / "data/train/text.sha256"
+    if lang == "zh":
+        if stamp.read_text().strip() != ZH_ALIGNED or any(
+            hashlib.sha256((work / folder / "text").read_bytes()).hexdigest() != ZH_ALIGNED
+            for folder in ("data/train", "exp/mmi/train")
+        ):
+            raise ValueError("Changed MMI training partition")
+    elif stamp.exists():
+        raise ValueError("Mandarin MMI workspace requires --lang zh")
+
+
+def export(base, work, lang="en"):
     """Convert the completed text model to one compatible SAT model, no extra decoder."""
     from tempfile import TemporaryDirectory
 
@@ -138,8 +207,10 @@ def export(base, work):
     _check_origin(sat, mmi)
     if not (sat / ".complete").read_bytes().strip():
         raise ValueError("Missing SAT training stamp")
-    if (work / "export").exists() or (work / "en.sat").exists():
+    asset = _payload(lang)
+    if (work / "export").exists() or (work / asset).exists():
         raise FileExistsError("Existing MMI export")
+    _check_train(work, lang)
 
     def transitions(path):
         return subprocess.check_output(
@@ -161,20 +232,20 @@ def export(base, work):
         boosted = _preserve_header((sat / "final.mdl").read_bytes(), binary.read_bytes())
         (target / "final.mdl").write_bytes(boosted)
         payload = small_acoustic.pack(target)
-        (root / "en.sat").write_bytes(payload)
+        (root / asset).write_bytes(payload)
         (root / "export").rename(work / "export")
-        (root / "en.sat").rename(work / "en.sat")
+        (root / asset).rename(work / asset)
     return payload
 
 
-def packed(work, original_sat):
+def packed(work, original_sat, lang="en"):
     """Require the compact replacement to retain the original graph and SI model."""
     target = work / "export/exp/sat"
     _check_origin(original_sat, target)
     if (original_sat / "final.alimdl").read_bytes() != (target / "final.alimdl").read_bytes():
         raise ValueError("Changed alignment model")
     payload = small_acoustic.pack(target)
-    if payload != (work / "en.sat").read_bytes():
+    if payload != (work / _payload(lang)).read_bytes():
         raise ValueError("Inconsistent MMI export")
     return payload
 
@@ -182,14 +253,15 @@ def packed(work, original_sat):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="Fresh training directory, e.g. runs/hl-mmi/en")
+    parser.add_argument("--lang", choices=("en", "zh"), default="en")
     parser.add_argument("--jobs", type=int, default=9, help="Maximum parallel recipe jobs")
     parser.add_argument("--export-only", action="store_true", help="Use a completed training run")
     args = parser.parse_args()
     work = args.work.resolve()
     if not args.export_only:
-        fit(kaldi_setup.BASE, work, args.jobs)
-    data = export(kaldi_setup.BASE, work)
-    print(work / "en.sat", len(data), "bytes")
+        fit(kaldi_setup.BASE, work, args.jobs, args.lang)
+    data = export(kaldi_setup.BASE, work, args.lang)
+    print(work / f"{args.lang}.sat", len(data), "bytes")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Exercise the compact boosted-MMI boundary without a Kaldi installation."""
 
 import gzip
+import hashlib
 import shutil
 
 import pytest
@@ -18,6 +19,9 @@ def test_narrow_search_retains_updates_and_isolation():
     assert "cmp train.sha256" in narrow
     with pytest.raises(ValueError, match="Unexpected"):
         mmi.recipe(narrow)
+    mandarin = mmi.recipe(original, "zh")
+    assert "--beam 7 --lattice-beam 3 --max-active 950" in mandarin
+    assert "--boost 0.05 --num-iters 4" in mandarin
 
 
 def test_preflight_checks_each_utterance_and_frame(tmp_path, monkeypatch):
@@ -46,6 +50,44 @@ def test_preflight_checks_each_utterance_and_frame(tmp_path, monkeypatch):
     (sat / "ali.1.gz").write_bytes(gzip.compress(b"a 1 2\nb 3 4 5\n"))
     with pytest.raises(ValueError, match="Alignment mismatch"):
         mmi._check_alignments(tmp_path, tmp_path)
+    (sat / "ali.1.gz").write_bytes(gzip.compress(b"a 1 2 3\n"))
+    assert mmi._check_alignments(tmp_path, tmp_path, missing={b"b": 2}) == (1, 1, 3)
+    with pytest.raises(ValueError, match="SAT exclusion"):
+        mmi._check_alignments(tmp_path, tmp_path, missing={b"b": 4})
+    with pytest.raises(ValueError, match="Alignment mismatch"):
+        mmi._check_alignments(tmp_path, tmp_path, missing={b"a": 3})
+    with pytest.raises(ValueError, match="Alignment mismatch"):
+        mmi._check_alignments(tmp_path, tmp_path)
+
+
+def test_private_train_filter_preserves_speaker_jobs_and_parent(tmp_path):
+    source, data = tmp_path / "sat", tmp_path / "private"
+    for folder, keys in (
+        (source, "abcd"),
+        (source / "split2/1", "ab"),
+        (source / "split2/2", "cd"),
+    ):
+        folder.mkdir(parents=True)
+        for name in ("text", "feats.scp", "utt2dur", "utt2spk", "wav.scp"):
+            (folder / name).write_text("".join(f"{k} value\n" for k in keys))
+        (folder / "spk2utt").write_text(
+            ("S1 a b\n" if "a" in keys else "") + ("S2 c d\n" if "c" in keys else "")
+        )
+        (folder / "cmvn.scp").write_text("unchanged\n")
+    shutil.copytree(source, data)
+    expected = b"a value\nd value\n"
+    digest = mmi._filter_train(data, 2, {b"b", b"c"})
+    assert digest == hashlib.sha256(expected).hexdigest()
+    assert (data / "text.sha256").read_text() == digest + "\n"
+    assert (data / "text").read_bytes() == expected
+    assert (data / "spk2utt").read_text() == "S1 a\nS2 d\n"
+    assert (data / "split2/1/feats.scp").read_text() == "a value\n"
+    assert (data / "split2/2/utt2spk").read_text() == "d value\n"
+    assert (data / "split2/2/spk2utt").read_text() == "S2 d\n"
+    assert (data / "cmvn.scp").read_text() == "unchanged\n"
+    assert (source / "split2/1/text").read_text() == "a value\nb value\n"
+    with pytest.raises(ValueError, match="entire speaker"):
+        mmi._filter_train(data, 2, {b"a"})
 
 
 @pytest.fixture
@@ -94,3 +136,25 @@ def test_different_transitions_or_tree_never_export(tmp_path, training, monkeypa
         mmi.export(tmp_path, tmp_path)
     assert not (tmp_path / "en.sat").exists()
     assert (sat / "tree").read_bytes() == b"tree"
+
+
+def test_mandarin_export_requires_matching_filtered_training_data(tmp_path, training, monkeypatch):
+    sat, model = training
+    data = tmp_path / "data/train"
+    data.mkdir(parents=True)
+    (model / "train").mkdir()
+    text = "S0001-000000 甲 乙\n"
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    monkeypatch.setattr(mmi, "ZH_ALIGNED", digest)
+    (data / "text.sha256").write_text(digest + "\n")
+    (data / "text").write_text(text)
+    (model / "train/text").write_text("different\n")
+    with pytest.raises(ValueError, match="--lang zh"):
+        mmi.export(tmp_path, tmp_path)
+    with pytest.raises(ValueError, match="partition"):
+        mmi.export(tmp_path, tmp_path, lang="zh")
+    (model / "train/text").write_text(text)
+    payload = mmi.export(tmp_path, tmp_path, lang="zh")
+    assert (tmp_path / "zh.sat").read_bytes() == payload
+    assert mmi.packed(tmp_path, sat, lang="zh") == payload
+    assert not (tmp_path / "en.sat").exists()
