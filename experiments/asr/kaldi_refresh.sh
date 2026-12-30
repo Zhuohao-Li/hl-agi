@@ -7,6 +7,8 @@ source ./path.sh
 src=exp/ali
 dest=exp/sat
 jobs=$(cat "$src/num_jobs")
+target=${1:-22008}
+[[ $# -le 1 && $target =~ ^[1-9][0-9]*$ ]] || exit 2
 [[ $jobs =~ ^[1-9][0-9]*$ ]]
 test -s train.sha256
 test ! -e "$dest/final.mdl" || { echo "Existing SAT fit. Use a new workspace." >&2; exit 2; }
@@ -32,10 +34,11 @@ done
 }
 initial=$(gmm-info "$src/final.mdl" | awk '/number of gaussians/{print $NF}')
 [[ $initial =~ ^[1-9][0-9]*$ ]]
+((target >= initial)) || { echo "Requested a smaller GMM than the seed." >&2; exit 2; }
 sed 's/gmm-est --power=/gmm-est --update-flags=mvw --power=/' steps/train_sat.sh > "$dest/refresh.sh"
 bash "$dest/refresh.sh" --stage 1 --train-tree false --cmd "run.pl --max-jobs-run $jobs" \
     --num-iters 12 --max-iter-inc 6 --realign-iters '4 9' --fmllr-iters '3 7' \
-    "$initial" 22008 data/train data/lang "$src" "$dest"
+    "$initial" "$target" data/train data/lang "$src" "$dest"
 copy-transition-model exp/seed/final.mdl "$dest/seed.transitions"
 for model in final.mdl final.alimdl; do
     copy-transition-model "$dest/$model" "$dest/$model.transitions"

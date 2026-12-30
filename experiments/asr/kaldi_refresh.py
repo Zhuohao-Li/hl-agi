@@ -15,10 +15,18 @@ def link(source, target):
     target.symlink_to(source)
 
 
-def workspace(base, lang, name="scale"):
+def workspace(base, lang, name="scale", *, from_scale=False):
     """Only share immutable input directories. Features and lattices stay separate."""
-    source = base / lang
+    source = (base / "scale" if from_scale else base) / lang
     root = base / name / lang
+    if from_scale:
+        stamp = (source / "train.sha256").read_text()
+        if (
+            source == root
+            or not stamp.strip()
+            or (source / "exp/sat/.complete").read_text() != stamp
+        ):
+            raise ValueError("Expected a separate and complete expansion model")
     kaldi_setup.configure(root, lang, base / "source", base / "env/bin")
     link(source / "exp/sat", root / "exp/seed")
     for d in (
@@ -47,5 +55,6 @@ def align(root, nj):
     )
 
 
-def fit(root):
-    kaldi_recipe.run(root, "bash", Path(__file__).resolve().with_name("kaldi_refresh.sh"))
+def fit(root, *, gaussians=None):
+    args = () if gaussians is None else (str(gaussians),)
+    kaldi_recipe.run(root, "bash", Path(__file__).resolve().with_name("kaldi_refresh.sh"), *args)
