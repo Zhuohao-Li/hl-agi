@@ -270,7 +270,7 @@ def test_expansion_uses_its_own_word_table_and_shared_voxforge(tmp_path, monkeyp
     assert demo.transcribe("en", wav, base=tmp_path, lm="expanded") == "more words"
 
 
-def test_mandarin_fourgram_uses_local_lower_threshold(tmp_path, monkeypatch):
+def test_mandarin_fourgram_keeps_the_standard_adaptation_threshold(tmp_path, monkeypatch):
     source = tmp_path / "wide/zh"
     _recipe(source, "direct")
     monkeypatch.setattr(demo.kaldi_recipe, "features", lambda *args: None)
@@ -285,7 +285,7 @@ def test_mandarin_fourgram_uses_local_lower_threshold(tmp_path, monkeypatch):
     monkeypatch.setattr(demo.kaldi_charlm, "predict", predict)
     wav = _wav(tmp_path / "new.wav")
     assert demo.transcribe("zh", wav, base=tmp_path, lm="charlm", system="wide") == "早上好"
-    assert calls == [{"sat": True, "min_count": 400}]
+    assert calls == [{"sat": True}]
     for lm, system in [("charlm", "deep"), ("gated", "wide"), ("charlm", "../foo")]:
         with pytest.raises(ValueError, match="acoustic model"):
             demo.transcribe("zh", wav, base=tmp_path, lm=lm, system=system)

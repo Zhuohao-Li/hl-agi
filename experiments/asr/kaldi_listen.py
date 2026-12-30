@@ -93,8 +93,7 @@ def _stage(work, source, wav, lm):
 def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None):
     _stage(work, source, wav, "direct")
     kaldi_recipe.features(work, lang, "listen", 1)
-    options = {"min_count": kaldi_mandarin.MIN_COUNT} if mode == "charlm" else {}
-    kaldi_decode.decode(work, "sat", "direct", "listen", sat=True, **options)
+    kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
     if mode == "charlm":
         (work / kaldi_charlm.OLD).symlink_to((source / kaldi_charlm.OLD).resolve(strict=True))
         return kaldi_charlm.predict(work, "listen")
