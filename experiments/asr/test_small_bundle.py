@@ -16,6 +16,8 @@ def test_syntax_requires_lattice_calibration(tmp_path):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_syntax=True)
     with pytest.raises(ValueError, match="--english-syntax"):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_topic=tmp_path)
+    with pytest.raises(ValueError, match="--english-topic"):
+        small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_previous=True)
     with pytest.raises(ValueError, match="--syntax-hours"):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, syntax_hours=460)
     with pytest.raises(ValueError, match="100 or 460"):
@@ -47,6 +49,20 @@ def test_grammar_uses_selected_training_transcripts_only(tmp_path, monkeypatch, 
     small_bundle._pack_syntax(graph, tmp_path / "labels", clean460=clean460)
     expected = b"more training words" if clean460 else b"original transcripts"
     assert (graph / "syntax.bin").read_bytes() == expected
+
+    from experiments.asr import kaldi_topic_fit
+
+    def tables(source, wordfile, *, temp_dir, syntax):
+        assert source == tmp_path and syntax == expected
+        assert wordfile.read_text() == "sample 0\n"
+        return b"profiles", b"word order"
+
+    monkeypatch.setattr(kaldi_topic_fit, "tables", tables)
+    small_bundle._pack_syntax(
+        graph, tmp_path / "labels", clean460=clean460, topic=tmp_path, previous=True
+    )
+    assert (graph / "topic.bin").read_bytes() == b"profiles"
+    assert (graph / "previous.bin").read_bytes() == b"word order"
 
 
 @pytest.mark.parametrize("option", ["word_pairs", "english_syntax"])
@@ -269,6 +285,7 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
     assets = _assets(tmp_path / "assets")
     (assets / "en_graph" / small_lex.NAME).write_bytes(b"new words")
     (assets / "en_graph/calibrate").write_text("fast\n")
+    (assets / "en_graph/previous.bin").write_bytes(b"previous")
     (assets / "acoustic/en.basis").write_bytes(b"basis")
     app = tmp_path / "extended.pyz"
     small_bundle._write(app, assets)
@@ -301,6 +318,7 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
     small_run.prepare(app, workspace, ["en"], tmp_path)
     assert events == ["sat", "grammar", "lm", "extend", "compile", "basis"]
     assert (root / "data/lang_fourgram/calibrate").read_text() == "fast\n"
+    assert (root / "data/lang_fourgram/previous.bin").read_bytes() == b"previous"
     with pytest.raises(ValueError, match="calibration"):
         small_bundle.build(app, 1000, calibration="single")
     with pytest.raises(ValueError, match="calibration"):

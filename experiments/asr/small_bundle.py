@@ -85,7 +85,7 @@ def _pack_speaker(assets, name, *, clean460=False, english_curvature=False):
     (assets / "acoustic" / f"{name}.basis").write_bytes(payload)
 
 
-def _pack_syntax(graph, labels, *, clean460=False, topic=None):
+def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False):
     """Use exactly the vocabulary that small_lex restores on a fresh host."""
     from . import english_text, kaldi_full, kaldi_syntax_fit, small_lex
 
@@ -103,7 +103,12 @@ def _pack_syntax(graph, labels, *, clean460=False, topic=None):
         if topic is not None:
             from . import kaldi_topic_fit
 
-            (graph / "topic.bin").write_bytes(kaldi_topic_fit.build(topic, wordfile, temp_dir=tmp))
+            profiles, order = kaldi_topic_fit.tables(
+                topic, wordfile, temp_dir=tmp, syntax=table if previous else None
+            )
+            (graph / "topic.bin").write_bytes(profiles)
+            if order is not None:
+                (graph / "previous.bin").write_bytes(order)
     (graph / "syntax.bin").write_bytes(table)
 
 
@@ -128,6 +133,7 @@ def build(
     english_syntax=False,
     clean460=False,
     english_topic=None,
+    english_previous=False,
     syntax_hours=None,
 ):
     from . import small_en, small_graph, small_lex, small_zh
@@ -142,6 +148,8 @@ def build(
         raise ValueError("--word-pairs requires --lexicon")
     if english_topic is not None and not english_syntax:
         raise ValueError("--english-topic requires --english-syntax")
+    if english_previous and english_topic is None:
+        raise ValueError("--english-previous requires --english-topic")
     if syntax_hours is not None and (not english_syntax or syntax_hours not in (100, 460)):
         raise ValueError("--syntax-hours requires --english-syntax and 100 or 460")
     if english_syntax and calibration is None:
@@ -228,6 +236,7 @@ def build(
                             root / "data/lang_books/words.txt",
                             clean460=clean460 if syntax_hours is None else syntax_hours == 460,
                             topic=english_topic,
+                            previous=english_previous,
                         )
                     if word_pairs:
                         small_lex.pack_pairs(
@@ -268,6 +277,11 @@ if __name__ == "__main__":
         "--english-topic",
         type=Path,
         help="Use same-sentence associations from librispeech-lm-norm.txt.gz",
+    )
+    parser.add_argument(
+        "--english-previous",
+        action="store_true",
+        help="Use frequent words to check the class of the preceding word",
     )
     parser.add_argument(
         "--calibrate-en", choices=("single", "fast"), help="Reweight complete English word lattices"
@@ -333,6 +347,7 @@ if __name__ == "__main__":
         calibration=args.calibrate_en,
         english_syntax=args.english_syntax,
         english_topic=args.english_topic,
+        english_previous=args.english_previous,
         syntax_hours=args.syntax_hours,
         clean460=args.clean460,
     )

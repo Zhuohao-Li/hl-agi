@@ -79,6 +79,11 @@ def _encode(rank, projected, wordfile):
 
 def build(source, wordfile, *, temp_dir=None) -> bytes:
     """Return quantized word profiles for the given Kaldi word IDs."""
+    return tables(source, wordfile, temp_dir=temp_dir)[0]
+
+
+def tables(source, wordfile, *, temp_dir=None, syntax=None):
+    """Count the training text once for topic and optional word-order evidence."""
     source, wordfile = Path(source), Path(wordfile)
     with source.open("rb") as f:
         if (
@@ -90,4 +95,9 @@ def build(source, wordfile, *, temp_dir=None) -> bytes:
         rank, context, pairs = _count(source, wordfile, Path(work))
         profiles = _profiles(context, pairs)
         del pairs
-    return _encode(rank, _project(profiles), wordfile)
+        previous = None
+        if syntax is not None:
+            from . import kaldi_previous_fit
+
+            previous = kaldi_previous_fit.from_tokens(Path(work) / "tokens", rank, syntax, wordfile)
+    return _encode(rank, _project(profiles), wordfile), previous

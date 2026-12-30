@@ -17,6 +17,7 @@ import numpy as np
 
 MAGIC = b"SYN1"
 HEADER = struct.Struct("<4s32sIIII")
+PREVIOUS = struct.Struct("<4s32sHH")
 
 
 def encode(wordfile, classes, logprior, pair, residual):
@@ -65,10 +66,43 @@ def parse_bins(line, remap=None):
     return line.split()[0], bins
 
 
+class Previous:
+    """Log support for the class before a frequent word, beyond class bigrams."""
+
+    def __init__(self, payload, digest, group, k):
+        if len(payload) < PREVIOUS.size:
+            raise ValueError("Truncated predecessor table")
+        magic, key, rows, width = PREVIOUS.unpack_from(payload)
+        if (
+            magic != b"PRE1"
+            or hashlib.sha256(digest + group.tobytes()).digest() != key
+            or width != k
+            or not 0 < rows < len(group)
+        ):
+            raise ValueError("Mismatched predecessor vocabulary or classes")
+        raw = lzma.decompress(payload[PREVIOUS.size :])
+        if len(raw) != rows * (k + 4):
+            raise ValueError("Invalid predecessor table size")
+        ids = np.frombuffer(raw, "<u4", rows)
+        if not ids.min() or ids.max() >= len(group) or len(np.unique(ids)) != rows:
+            raise ValueError("Invalid predecessor table word IDs")
+        self.rank = np.zeros(len(group), "u2")
+        self.rank[ids] = np.arange(1, rows + 1)
+        self.table = np.zeros((rows + 1, k), "i1")
+        self.table[1:] = np.frombuffer(raw, "i1", offset=rows * 4).reshape(rows, k)
+        self.group = group
+
+    def score(self, left, word, right):
+        # A substitution also changes the predecessor of the following word.
+        a = int(self.table[self.rank[word], self.group[left]])
+        b = int(self.table[self.rank[right], self.group[word]])
+        return (a + b) / 4
+
+
 class Syntax:
     """A quantized class grammar sharing kaldi_calibration._lm's four-gram."""
 
-    def __init__(self, payload, wordfile, lm, *, topic=None):
+    def __init__(self, payload, wordfile, lm, *, topic=None, previous=None):
         magic, digest, n, k, self.bos, self.eos = HEADER.unpack_from(payload)
         if (
             magic != MAGIC
@@ -87,6 +121,7 @@ class Syntax:
         bos, eos, self.context = lm
         if (bos, eos) != (self.bos, self.eos):
             raise ValueError("Mismatched Kaldi four-gram")
+        self.previous = None if previous is None else Previous(previous, digest, self.group, k)
         self.vectors = None
         if topic is not None:
             if not topic.startswith(b"LSA1" + digest):
@@ -145,6 +180,8 @@ class Syntax:
             score = sum(adjust(x[max(0, j - 3) : j + 1]) for j in range(i, min(i + 4, len(x))))
             if self.vectors is not None:
                 score += self._topic(original, i - 1, w)
+            if self.previous is not None:
+                score += self.previous.score(seq[i - 1], w, seq[i + 1])
             return score
 
         out = []

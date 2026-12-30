@@ -318,8 +318,13 @@ def rerank(root, split, baseline, *, fast=True, capture=None):
         from .kaldi_syntax import Syntax
 
         topic = table.with_name("topic.bin")
+        previous = table.with_name("previous.bin")
         grammar = Syntax(
-            table.read_bytes(), wordfile, lm, topic=topic.read_bytes() if topic.is_file() else None
+            table.read_bytes(),
+            wordfile,
+            lm,
+            topic=topic.read_bytes() if topic.is_file() else None,
+            previous=previous.read_bytes() if previous.is_file() else None,
         )
 
     def decode(inputs, weights):

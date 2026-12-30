@@ -7,6 +7,7 @@ import struct
 import numpy as np
 import pytest
 
+from experiments.asr import kaldi_previous_fit, kaldi_syntax
 from experiments.asr.kaldi_calibration import _lm
 from experiments.asr.kaldi_syntax import Syntax, encode, parse_bins
 from experiments.asr.kaldi_syntax_fit import _grammar
@@ -124,3 +125,55 @@ def test_shared_lm_checks_boundaries_and_ids(toy):
     with pytest.raises(ValueError, match="word ID"):
         policy.correction((bos, 99))
     assert policy.correction((bos, 3)) == pytest.approx(np.logaddexp(0.0, 3.0))
+
+
+def test_previous_counts_keep_real_neighbors_and_skip_sentence_breaks(tmp_path):
+    path = tmp_path / "tokens"
+    np.array([1, 2, 3, 0, 4, 1, 0, 2, 0, 3, 0], dtype="i4").tofile(path)
+    rank = np.array([4, 0, 1, 2, 3])
+    group = np.array([0, 2, 3, 3, 4])
+    for block in (1, 2, 3, 64):
+        pairs, words = kaldi_previous_fit._counts(path, rank, group, 5, 3, block)
+        assert words.sum() == pairs.sum() == 3
+        assert words[0, 4] == words[1, 2] == words[2, 3] == 1
+        assert pairs[2, 4] == pairs[3, 2] == pairs[3, 3] == 1
+    np.array([2, -1, 3, 0], dtype="i4").tofile(path)
+    with pytest.raises(ValueError, match="training token"):
+        kaldi_previous_fit._counts(path, rank, group, 5, 3)
+
+
+def test_frequent_successor_can_disambiguate_previous_word_class(toy):
+    _, words, _ = toy
+    digest = hashlib.sha256(words.read_bytes()).digest()
+    group = np.arange(6, dtype="u1")
+    key = hashlib.sha256(digest + group.tobytes()).digest()
+    header = kaldi_syntax.PREVIOUS.pack(b"PRE1", key, 2, 6)
+    ids = np.array([2, 1], "<u4")
+    values = np.zeros((2, 6), "i1")
+    values[0, 1] = 5
+    values[1, 2] = -24
+    data = header + lzma.compress(ids.tobytes() + values.tobytes())
+    policy = Syntax(*toy, previous=data)
+    assert policy.previous.score(1, 2, 1) == (5 - 24) / 4
+    assert policy.previous.score(4, 3, 5) == 0
+    bins = [[(1, 1.0)], [(2, 0.6), (3, 0.4)], [(1, 1.0)]]
+    assert Syntax(*toy).apply(bins) == [1, 2, 1]
+    assert policy.apply(bins) == [1, 3, 1]
+    with pytest.raises(ValueError, match="classes"):
+        kaldi_syntax.Previous(data, digest, group[::-1], 6)
+    with pytest.raises(ValueError, match="word IDs"):
+        Syntax(*toy, previous=header + lzma.compress(bytes(20)))
+    with pytest.raises(ValueError, match="table size"):
+        Syntax(*toy, previous=header + lzma.compress(bytes(22)))
+
+
+def test_previous_class_statistic_uses_word_residual_only():
+    group = np.array([0, 0, 1, 2, 2], dtype="u1")
+    rank = np.array([4, 2, 3, 0, 1])
+    prior = np.full((3, 3), 1000)
+    counts = np.array([[2, 200, 15000], [5, 4, 5]])
+    digest = bytes(32)
+    packed = kaldi_previous_fit._encode(prior, counts, rank, group, digest)
+    m = kaldi_syntax.Previous(packed, digest, group, 3)
+    assert m.score(3, 3, 2) > 0 and m.score(3, 4, 2) == 0
+    assert m.score(1, 3, 2) == 0  # The training scan has no explicit BOS/EOS neighbors.
