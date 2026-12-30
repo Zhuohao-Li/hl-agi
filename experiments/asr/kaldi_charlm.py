@@ -25,6 +25,7 @@ DIRECTORY = CACHE / "kaldi_charlm"
 ORDER = 4
 WORDS = "exp/sat/graph_direct/words.txt"
 OLD = "data/lang_dense"
+BLEND_SYSTEMS = ("wide", "corpus", "context")
 
 
 def _vocabulary(root):

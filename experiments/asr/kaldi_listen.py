@@ -176,7 +176,7 @@ def transcribe(
         raise ValueError(f"Unsupported language and recognizer combination {lang!r}, {lm!r}")
     selectable = {
         "charlm": kaldi_mandarin.SYSTEMS,
-        "blend": ("wide", "corpus"),
+        "blend": kaldi_charlm.BLEND_SYSTEMS,
         "expanded": ("scale", "wide", "deep"),
         "fourgram": ("tree", "scale", "wide", "deep"),
         "single": ("wide", "deep"),

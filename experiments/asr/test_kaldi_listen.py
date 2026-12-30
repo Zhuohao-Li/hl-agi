@@ -321,8 +321,9 @@ def test_english_fourgram_stages_the_right_vocabulary(tmp_path, monkeypatch, sys
     assert calls == [("listen", True)]
 
 
-def test_mandarin_blend_shares_only_current_clip_features(tmp_path, monkeypatch):
-    for system in ("tree", "wide"):
+@pytest.mark.parametrize("primary", [None, "wide", "corpus", "context"])
+def test_mandarin_blend_shares_only_current_clip_features(tmp_path, monkeypatch, primary):
+    for system in ("tree", primary or "wide"):
         _recipe(tmp_path / system / "zh", "direct")
     calls = []
 
@@ -335,7 +336,7 @@ def test_mandarin_blend_shares_only_current_clip_features(tmp_path, monkeypatch)
         assert calls == [main]
         for name in ("feats.scp", "cmvn.scp"):
             assert (main / "data/listen" / name).samefile(other / "data/listen" / name)
-        for folder, kind in ((main, "wide"), (other, "tree")):
+        for folder, kind in ((main, primary or "wide"), (other, "tree")):
             assert (
                 folder / "exp/sat/final.mdl"
             ).resolve() == tmp_path / kind / "zh/exp/sat/final.mdl"
@@ -346,7 +347,7 @@ def test_mandarin_blend_shares_only_current_clip_features(tmp_path, monkeypatch)
     monkeypatch.setattr(demo.kaldi_decode, "decode", lambda *a, **kw: None)
     monkeypatch.setattr(demo.kaldi_charlm, "blend", blend)
     wav = _wav(tmp_path / "current.wav")
-    assert demo.transcribe("zh", wav, base=tmp_path, lm="blend") == "早上好"
+    assert demo.transcribe("zh", wav, base=tmp_path, lm="blend", system=primary) == "早上好"
     assert not calls[0].exists()
 
 

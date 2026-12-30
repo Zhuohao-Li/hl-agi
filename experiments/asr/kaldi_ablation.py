@@ -50,7 +50,7 @@ if __name__ == "__main__":
     results = candidates(root, args.lang, args.split)
     if args.expanded:
         results.append(("single", kaldi_full.single(root, args.split)))
-    if args.lang == "zh" and args.system in ("wide", "corpus"):
+    if args.lang == "zh" and args.system in kaldi_charlm.BLEND_SYSTEMS:
         results.append(("blend", kaldi_charlm.blend(root, BASE / "tree/zh", args.split)))
     fields = ["lang", "split", "id", "reference", *(name for name, _ in results)]
     out = csv.DictWriter(sys.stdout, fieldnames=fields, lineterminator="\n")
