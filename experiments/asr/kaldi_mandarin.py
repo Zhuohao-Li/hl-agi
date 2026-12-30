@@ -4,7 +4,7 @@ import argparse
 import csv
 import sys
 
-from . import kaldi_charlm, kaldi_decode, kaldi_gate, kaldi_paired, kaldi_scale_decode
+from . import kaldi_charlm, kaldi_decode, kaldi_gate
 from .kaldi_setup import BASE
 
 SYSTEMS = ("scale", "tree", "wide", "corpus", "context")
@@ -14,6 +14,8 @@ MIN_COUNT = 400
 
 def decode(root, data, split, nj):
     """Keep ordinary direct lattices intact when changing the adaptation threshold."""
+    from . import kaldi_scale_decode
+
     if split not in kaldi_scale_decode.SPLITS or nj < 1:
         raise ValueError("Expected evaluation split and positive job count")
     stamp = (root / "train.sha256").read_text()
@@ -27,6 +29,8 @@ def decode(root, data, split, nj):
 
 
 def compare(base, system, split, nj):
+    from . import kaldi_paired
+
     if split not in SPLITS or system not in SYSTEMS:
         raise ValueError("Compare only fitted models on development data")
     root = base / system / "zh"

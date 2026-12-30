@@ -13,11 +13,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
-from . import arpa, kaldi_books
+from .kaldi_setup import BASE
+from .speech import CACHE
 
 URL = "https://www.openslr.org/resources/11/3-gram.pruned.1e-7.arpa.gz"
 SHA256 = "71dd880667cb6ea3942bb1982988c91fb1208839a21911eeec7e31c857c4bdfb"
-FILE = arpa.FILE.with_name(URL.rsplit("/", 1)[1])
+FILE = CACHE / "librispeech_lm" / URL.rsplit("/", 1)[1]
 SOURCES = {"direct": ("books", "large_direct"), "lm3": ("lm3", "large")}
 
 
@@ -42,8 +43,10 @@ def _run(root: Path, *args):
     )
 
 
-def build(root: Path = kaldi_books.ROOT) -> Path:
+def build(root: Path = BASE / "en") -> Path:
     """Compile G.fst with the original word IDs and return the language directory."""
+    from . import kaldi_books
+
     root = Path(root)
     base, target = root / "data/lang", root / "data/lang_large"
     with (root / "data/local/dict/lexicon.txt").open(encoding="utf-8") as lexicon:
@@ -112,7 +115,7 @@ def rescore(root: Path, split: str, source: str = "direct") -> Path:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=kaldi_books.ROOT)
+    parser.add_argument("--root", type=Path, default=BASE / "en")
     parser.add_argument("--split", help="Rescore this split. Omit to build the language graph.")
     parser.add_argument("--source", choices=SOURCES, default="direct")
     args = parser.parse_args(argv)

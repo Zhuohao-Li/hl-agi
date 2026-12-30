@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from experiments.asr import kaldi_lm
 from experiments.asr import kaldi_recipe as recipe
 
 
@@ -56,7 +57,7 @@ def test_dense_grammar_uses_all_trigrams_and_same_word_ids(tmp_path, monkeypatch
         }
         return options["output"]
 
-    monkeypatch.setattr(recipe.kaldi_lm, "build", build)
+    monkeypatch.setattr(kaldi_lm, "build", build)
     monkeypatch.setattr(recipe, "run", lambda *args: calls.append(args))
     args = ["recipe", "zh", "grammar", "--base", str(tmp_path), "--lm", "dense"]
     monkeypatch.setattr(sys, "argv", args)

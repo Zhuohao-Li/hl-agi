@@ -5,7 +5,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import kaldi_books, kaldi_data, kaldi_lexicon, kaldi_lm
 from .kaldi_setup import BASE
 
 MODELS = ("mono", "tri1", "tri2", "sat")
@@ -49,6 +48,8 @@ def dictionary(root, lang, name=""):
 
 
 def prepare(root, lang, nj):
+    from . import kaldi_data, kaldi_lexicon
+
     for split in ("train", "dev"):
         kaldi_data.export(lang, root, split)
         features(root, lang, split, nj)
@@ -57,6 +58,8 @@ def prepare(root, lang, nj):
 
 
 def grammar(root, lang, lm):
+    from . import kaldi_books, kaldi_lm
+
     if lm not in LMS:
         raise ValueError("Unknown language model")
     target = root / "data" / f"lang_{lm}"

@@ -2,6 +2,7 @@ from hashlib import sha256
 
 import pytest
 
+from experiments.asr import aishell_train
 from experiments.asr import mandarin_text as corpus
 
 
@@ -17,7 +18,7 @@ def test_exclude_all_utterances_of_the_development_speaker():
 
 def test_offline_transcripts_keep_repetitions_and_verify_ids(tmp_path, monkeypatch):
     monkeypatch.setattr(corpus, "CACHE", tmp_path)
-    monkeypatch.setattr(corpus, "SIZES", (1, 1))
+    monkeypatch.setattr(aishell_train, "SIZES", (1, 1))
     rows = ["BAC009S0002W0123.wav\t原文\n", "BAC009S0003W0124.wav\t原文\n"]
     data = "".join(rows).encode()
     monkeypatch.setattr(corpus, "SHA256", sha256(data).hexdigest())

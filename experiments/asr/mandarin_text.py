@@ -9,11 +9,10 @@ import io
 import re
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from pathlib import Path
 from tempfile import TemporaryFile
 
-from .aishell_train import BASE, ROOT, SIZES, _range
-
-CACHE = ROOT / ".cache/asr/mandarin_text"
+CACHE = Path(__file__).resolve().parents[2] / ".cache/asr/mandarin_text"
 HELD = "S0723"
 SHA256 = "f89e26bba9ad516e06c9f910d8bde0d48e3a48b32d7aef671e7a114ca84d0a2d"
 
@@ -27,6 +26,8 @@ def _keep(name: str, text: str) -> bool:
 
 def _fetch(shard):
     import pyarrow.parquet as pq
+
+    from .aishell_train import BASE, SIZES, _range
 
     size = SIZES[shard]
     url = BASE + f"train-{shard:05}-of-00035.parquet"
@@ -79,6 +80,8 @@ def sentences() -> list[str]:
 
 
 def prepare():
+    from .aishell_train import SIZES
+
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / "train.tsv"
     if path.exists() and sha256(path.read_bytes()).hexdigest() == SHA256:

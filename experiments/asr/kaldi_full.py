@@ -13,7 +13,8 @@ from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import kaldi_books, kaldi_fusion, kaldi_large
+from . import kaldi_fusion, kaldi_large
+from .kaldi_setup import BASE
 from .speech import CACHE
 
 FOURGRAM = CACHE / "full_lm/4-gram.arpa.gz"
@@ -71,7 +72,7 @@ def _filter(archive, words, output):
     )
 
 
-def build(root=kaldi_books.ROOT, archive=None, *, fourgram=False) -> Path:
+def build(root=BASE / "en", archive=None, *, fourgram=False) -> Path:
     """Compile with the original word IDs, keeping trigrams and four-grams apart."""
     root = Path(root).resolve()
     if fourgram:
@@ -155,7 +156,7 @@ def rescore(root, split, old_lang="books", *, fourgram=False) -> Path:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=kaldi_books.ROOT)
+    parser.add_argument("--root", type=Path, default=BASE / "en")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--archive", type=Path, help="Local OpenSLR 11 .arpa.gz for building")
     mode.add_argument("--split", help="Rescore existing direct lattices. Omit to build the LM.")

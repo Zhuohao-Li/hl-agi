@@ -7,8 +7,6 @@ from pathlib import Path
 import numpy as np
 
 from .acoustic import RATE, read_wav
-from .decode import decode
-from .mixture import Mixture
 
 CACHE = Path(__file__).resolve().parents[2] / ".cache" / "asr"
 D = 39
@@ -120,6 +118,8 @@ class Speech:
             self.emissions = Emissions(mean, variance)
 
     def predict(self, x, insertion=15.0, lm=3.0):
+        from .decode import decode
+
         ids = decode(self.emissions(x), self.words, insertion + lm * self.prior)
         return [self.entries[i][0] for i in ids]
 
@@ -128,6 +128,8 @@ class Speech:
         return (" " if self.lang == "en" else "").join(self.predict(x))
 
     def dump(self):
+        from .mixture import Mixture
+
         # One byte per mean and log variance. Word pronunciations use one
         # byte per phone, with the training lexicon compressed losslessly.
         out = bytearray(self.lang.encode() + bytes([len(self.phones)]))
@@ -156,6 +158,8 @@ class Speech:
         lang, n = raw[:2].decode(), raw[2]
         mixture = mean = variance = None
         if data.startswith(b"HLG1"):
+            from .mixture import Mixture
+
             pos = 7 + int.from_bytes(raw[3:7], "little")
             mixture = Mixture.load(raw[7:pos])
         else:
