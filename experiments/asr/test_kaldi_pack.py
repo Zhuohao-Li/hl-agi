@@ -11,7 +11,10 @@ from experiments.asr import kaldi_pack as pack
 
 def test_reproducible_unmodified_source_only():
     data = pack.archive()
-    assert data == pack.archive() and len(data) < 70_000
+    assert data == pack.archive() and len(data) < 45_000
+    assert set(pack.MODULES).isdisjoint(
+        {"aishell_train", "arpa", "kaldi_data", "kaldi_lexicon", "kaldi_lm", "kaldi_paired"}
+    )
     with ZipFile(BytesIO(data)) as app:
         assert app.namelist() == ["__main__.py", "source.zip"]
         assert app.read("__main__.py") == pack.MAIN
