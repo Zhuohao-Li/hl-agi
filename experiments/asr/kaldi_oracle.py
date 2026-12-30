@@ -99,11 +99,56 @@ def diagnose(base=BASE, system="wide"):
     return report
 
 
+def compact(base, work):
+    """Inspect fixed English confirm lattices after decoding, never during recognition."""
+    from . import kaldi_full, kaldi_gate, kaldi_refresh, small_eval
+
+    split = "confirm"
+    stamp = json.loads((work / "decode.json").read_text())
+    if (stamp.get("lang"), stamp.get("split"), stamp.get("protocol")) != ("en", split, None):
+        raise ValueError("Only isolated English confirmation data is supported")
+    data = BASE / "en/data/confirm"
+    model = base.resolve() / small_eval.PRIMARY["en"]
+    models = {"primary": model}
+    jobs = stamp["nj"]
+    inputs = small_eval._inputs(models, data, jobs)
+    outputs = small_eval._outputs(work, models, split, jobs)
+    if (
+        inputs["files"] != stamp["files"]
+        or outputs != stamp["results"]
+        or small_eval._bases(models, False) != stamp.get("basis", {})
+    ):
+        raise ValueError("Changed model, features or lattices")
+    with TemporaryDirectory() as tmp:
+        scratch = Path(tmp)
+        root = scratch / small_eval.PRIMARY["en"]
+        small_eval._stage(model, root, data, split)
+        for name in ("data/lang_books", "data/lang_fourgram"):
+            kaldi_refresh.link(model / name, root / name)
+        name = "exp/sat/decode_direct_confirm"
+        kaldi_refresh.link(work / "primary" / name, root / name)
+        if not all(kaldi_gate.by_utterance(root, split).values()):
+            raise ValueError("Some recordings used the first-pass fallback")
+        kaldi_full.rescore(root, split, fourgram=True)
+        kaldi_refresh.link(BASE / "env", scratch / "env")
+        kaldi_refresh.link(data, scratch / "en/data/confirm")
+        return {**diagnose(scratch, "deep"), "system": "compact"}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--system", choices=SYSTEMS, default="wide")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--system", choices=SYSTEMS, default="wide")
+    source.add_argument(
+        "--compact",
+        type=Path,
+        nargs=2,
+        metavar=("KALDI", "WORK"),
+        help="Restored model and small_eval confirm workspace",
+    )
     args = parser.parse_args(argv)
-    print(json.dumps(diagnose(system=args.system)))
+    report = compact(*args.compact) if args.compact else diagnose(system=args.system)
+    print(json.dumps(report))
 
 
 if __name__ == "__main__":

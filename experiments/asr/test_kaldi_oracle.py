@@ -97,3 +97,28 @@ def test_only_confirm_and_matching_symbols(tmp_path, recipe):
     (root / "data/lang_fourgram/words.txt").write_text("wrong 1\n")
     with pytest.raises(ValueError, match="Incompatible"):
         oracle.diagnose(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        {"split": "official", "lang": "en"},
+        {"split": "confirm", "lang": "zh"},
+        {"split": "confirm", "lang": "en", "protocol": "offline-speaker"},
+    ],
+)
+def test_compact_diagnostic_rejects_other_workspaces_before_reading_audio(tmp_path, info):
+    (tmp_path / "decode.json").write_text(json.dumps(info))
+    with pytest.raises(ValueError, match="isolated English"):
+        oracle.compact(tmp_path, tmp_path)
+
+
+def test_compact_diagnostic_checks_the_actual_decoder_assets(tmp_path, monkeypatch):
+    from experiments.asr import small_eval
+
+    monkeypatch.setattr(small_eval, "_inputs", lambda *args: {"files": {"model": "new"}})
+    monkeypatch.setattr(small_eval, "_outputs", lambda *args: {})
+    info = {"split": "confirm", "lang": "en", "nj": 4, "files": {"model": "old"}, "results": {}}
+    (tmp_path / "decode.json").write_text(json.dumps(info))
+    with pytest.raises(ValueError, match="Changed model"):
+        oracle.compact(tmp_path, tmp_path)
