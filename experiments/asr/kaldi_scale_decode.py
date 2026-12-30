@@ -72,9 +72,11 @@ def inputs(source, target):
         kaldi_refresh.link(source / name, target / name)
 
 
-def decode(base, system, lang, split, nj):
+def decode(base, system, lang, split, nj, *, graphs=None):
     if split not in SPLITS or nj < 1:
         raise ValueError("Expected a known evaluation split and a positive job count")
+    if graphs is not None and (lang != "zh" or graphs not in ("direct", "words")):
+        raise ValueError("Optional graph selection is for Mandarin direct or direct + words")
     root = mmi_workspace(base, lang) if system == "mmi" else directory(base, system, lang)
     seed = base / lang
     data = seed / "data" / split
@@ -91,8 +93,9 @@ def decode(base, system, lang, split, nj):
             kaldi_vox.decode(root, split, nj=jobs)
             kaldi_vox_adapt.decode(root, split, nj=jobs)
         else:
-            if (seed / "data/lang_full").is_dir():
-                kaldi_refresh.link(seed / "data/lang_full", root / "data/lang_full")
+            for lm in ("lang_full", "lang_fourgram"):
+                if (seed / "data" / lm).is_dir():
+                    kaldi_refresh.link(seed / "data" / lm, root / "data" / lm)
             # Independent VoxForge passes use the same input features for all systems.
             for name in ("vox", "adapt"):
                 for item in (f"graph_{name}", f"decode_{name}_{split}"):
@@ -101,9 +104,11 @@ def decode(base, system, lang, split, nj):
     kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=jobs, **options)
     if lang == "en":
         kaldi_large.rescore(root, split)
-    else:
-        for graph in ("lm3", "words"):
-            kaldi_decode.decode(root, "sat", graph, split, sat=True, nj=jobs, **options)
+    elif graphs != "direct":
+        if graphs is None:
+            kaldi_decode.decode(root, "sat", "lm3", split, sat=True, nj=jobs, **options)
+        kaldi_decode.decode(root, "sat", "words", split, sat=True, nj=jobs, **options)
+    if lang == "zh" and graphs is None:
         kaldi_rescore.rescore(root, "sat", split, lm="dense")
 
 
@@ -114,9 +119,12 @@ def main():
     parser.add_argument("splits", nargs="+", choices=SPLITS)
     parser.add_argument("--base", type=Path, default=BASE)
     parser.add_argument("--nj", type=int, default=5)
+    parser.add_argument(
+        "--graphs", choices=("direct", "words"), help="Mandarin direct only or direct plus words"
+    )
     args = parser.parse_args()
     for split in args.splits:
-        decode(args.base.resolve(), args.system, args.lang, split, args.nj)
+        decode(args.base.resolve(), args.system, args.lang, split, args.nj, graphs=args.graphs)
         print(f"Decoded {args.system} {args.lang} {split}", flush=True)
 
 

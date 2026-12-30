@@ -91,3 +91,21 @@ def test_mmi_isolated_workspace(tmp_path, monkeypatch):
     assert (root / "exp/sat/final.mdl").read_text() == "new"
     assert (root / "exp/sat/phones.txt").resolve() == sat / "phones.txt"
     assert not (root / "exp/sat").is_symlink()
+
+
+@pytest.mark.parametrize("graphs", ["direct", "words"])
+def test_only_requested_mandarin_graphs_run(tmp_path, monkeypatch, graphs):
+    fixture(tmp_path / "zh")
+    calls = []
+
+    def decode(root, model, graph, split, **kw):
+        calls.append(graph)
+
+    monkeypatch.setattr(runner.kaldi_decode, "decode", decode)
+    monkeypatch.setattr(
+        runner.kaldi_rescore, "rescore", lambda *a, **kw: pytest.fail("Unexpected dense rescoring")
+    )
+    runner.decode(tmp_path, "seed", "zh", "validation", 2, graphs=graphs)
+    assert calls == (["direct"] if graphs == "direct" else ["direct", "words"])
+    with pytest.raises(ValueError, match="Mandarin"):
+        runner.decode(tmp_path, "seed", "en", "validation", 2, graphs=graphs)
