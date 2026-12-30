@@ -15,6 +15,7 @@ MODULES = (
     "kaldi_syntax",
     "small_acoustic",
     "small_adapt",
+    "small_centroids",
     "small_context",
     "small_en",
     "small_en_entropy",
@@ -117,8 +118,18 @@ def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False):
     (graph / "syntax.bin").write_bytes(table)
 
 
-def _precision(language, step, si_step, bits):
+def _precision(language, step, si_step, bits, codec):
     """Validate all quantizers before opening training assets."""
+    if codec not in ("relative", "centroid"):
+        raise ValueError(f"Unknown {language} acoustic codec")
+    if codec == "centroid":
+        if bits is not None:
+            raise ValueError("Centroid coding uses its own log weight grid")
+        if any(type(v) is not int or not 10 <= v <= 2000 for v in (step, si_step)):
+            raise ValueError(
+                f"Centroid coding requires --{language}-step and --{language}-si-step in [10, 2000]"
+            )
+        return codec, step, si_step, None
     if step is None:
         if si_step is not None or bits is not None:
             raise ValueError(f"SI and mixture weight options require --{language}-step")
@@ -129,7 +140,7 @@ def _precision(language, step, si_step, bits):
         raise ValueError("Expected an integer SI step in [1, 500]")
     if bits is not None and (type(bits) is not int or bits not in (15, 16)):
         raise ValueError("Expected a 15- or 16-bit probability grid")
-    return step, si_step or 2 * step, bits
+    return codec, step, si_step or 2 * step, bits
 
 
 def _acoustic(name, sat, fit, precision):
@@ -143,7 +154,11 @@ def _acoustic(name, sat, fit, precision):
         sat = fit / "export/exp/sat"
     if precision is None:
         return small_acoustic.pack(sat)
-    step, si_step, bits = precision
+    codec, step, si_step, bits = precision
+    if codec == "centroid":
+        from . import small_centroids
+
+        return small_centroids.pack(sat, step, si_step)
     return small_acoustic.pack_relative(sat, step, si_step, weight_bits=bits)
 
 
@@ -162,9 +177,11 @@ def build(
     english_grammar=None,
     english_predictive=False,
     english_step=None,
+    english_codec="relative",
     english_si_step=None,
     english_weight_bits=None,
     mandarin_step=None,
+    mandarin_codec="relative",
     mandarin_si_step=None,
     mandarin_weight_bits=None,
     english_curvature=False,
@@ -211,8 +228,12 @@ def build(
     ):
         raise ValueError("English calibration requires an expanded lexicon and speaker bases")
     settings = {
-        "en": _precision("english", english_step, english_si_step, english_weight_bits),
-        "zh": _precision("mandarin", mandarin_step, mandarin_si_step, mandarin_weight_bits),
+        "en": _precision(
+            "english", english_step, english_si_step, english_weight_bits, english_codec
+        ),
+        "zh": _precision(
+            "mandarin", mandarin_step, mandarin_si_step, mandarin_weight_bits, mandarin_codec
+        ),
     }
     if output.suffix != ".pyz" or output.is_symlink():
         raise ValueError("Choose a regular .pyz output")
@@ -329,6 +350,12 @@ if __name__ == "__main__":
     )
     for language in ("english", "mandarin"):
         parser.add_argument(
+            f"--{language}-codec",
+            choices=("relative", "centroid"),
+            default="relative",
+            help="Centroid prediction stores sparse corrections and requires both step sizes",
+        )
+        parser.add_argument(
             f"--{language}-step",
             type=int,
             help="GMM precision in thousandths of a standard deviation, for all fits of this language",
@@ -393,9 +420,11 @@ if __name__ == "__main__":
         english_grammar=args.english_grammar,
         english_predictive=args.english_predictive,
         english_step=args.english_step,
+        english_codec=args.english_codec,
         english_si_step=args.english_si_step,
         english_weight_bits=args.english_weight_bits,
         mandarin_step=args.mandarin_step,
+        mandarin_codec=args.mandarin_codec,
         mandarin_si_step=args.mandarin_si_step,
         mandarin_weight_bits=args.mandarin_weight_bits,
         english_curvature=args.english_curvature,

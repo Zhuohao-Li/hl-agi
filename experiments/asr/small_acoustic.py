@@ -211,6 +211,10 @@ def _unpack_relative(stream, total, dim, sat_step, si_step):
 
 def unpack(data, sat):
     """Materialize a new exp/sat without referring to any training files."""
+    if data.startswith(b"GMC3"):
+        from . import small_centroids
+
+        return small_centroids.unpack(data, sat)
     relative = data.startswith(b"BZh")
     try:
         stream = BytesIO(bz2.decompress(data) if relative else zlib.decompress(data))
