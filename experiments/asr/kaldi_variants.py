@@ -8,15 +8,22 @@ keeps a single reading per word while adding 10,000 OpenSLR 11 unigrams.
 
 Reuse a prepared graph and its ConstArpa with a compatible acoustic fit:
 python -m experiments.asr.kaldi_variants evaluate expand --system scale --split confirm
+
+For a new deep/en tree, build HCLG once from the expanded language directory:
+python -m experiments.asr.kaldi_variants graph expand --system deep
+python -m experiments.asr.kaldi_variants evaluate expand --system deep --split dev
 """
 
 import argparse
+import fcntl
 import gzip
 import re
 import shutil
 import subprocess
 from collections import defaultdict
+from hashlib import file_digest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import (
     arpa,
@@ -29,12 +36,13 @@ from . import (
     kaldi_scaled,
     kaldi_score,
     kaldi_setup,
+    kaldi_tree,
     pronounce,
 )
 
 SPLITS = ("dev", "validation")
 EVALUATION = (*SPLITS, "confirm")
-SYSTEMS = ("scale", "wide")
+SYSTEMS = ("scale", "wide", "deep")
 VARIANTS = ("control", "multi", "expand")
 FIXED = ("tree", "final.mat", "splice_opts", "cmvn_opts", "phones.txt")
 MODELS = ("final.mdl", "final.alimdl")
@@ -159,9 +167,7 @@ def manifest(trained):
     return stamp
 
 
-def graph(base, variant):
-    root = workspace(base, variant)
-    trained = base / "scale/en"
+def copy_model(base, trained, root):
     sat = trained / "exp/sat"
     stamp = manifest(trained)
     root.mkdir(parents=True)
@@ -171,8 +177,19 @@ def graph(base, variant):
     for name in (*FIXED, *MODELS):
         shutil.copyfile(sat / name, model / name)
     (model / ".complete").write_text(stamp)
+    (root / "train.sha256").write_text(stamp)
+
+
+def graph(base, variant, system="scale"):
+    if system == "deep":
+        return deep_graph(base, variant)
+    if system != "scale":
+        raise ValueError("Build graphs for scale or deep only")
+    root = workspace(base, variant)
+    trained = base / "scale/en"
+    copy_model(base, trained, root)
     if variant == "control":
-        shutil.copytree(sat / "graph_direct", model / "graph_direct")
+        shutil.copytree(trained / "exp/sat/graph_direct", root / "exp/sat/graph_direct")
         return
     lex = lexicon(
         *sources(base), multi=variant == "multi", extra=10000 if variant == "expand" else 0
@@ -266,14 +283,82 @@ def transitions(base, model):
     ).stdout
 
 
+def const_arpa(source, root, fourgram):
+    language = "lang_fourgram" if fourgram else "lang_full"
+    archive = kaldi_full.FOURGRAM.name if fourgram else "3-gram.pruned.1e-7.arpa.gz"
+    folder = source / "data" / language
+    stamp = (folder / "source.md5").read_text().split()
+    if stamp != [kaldi_full.CHECKSUMS[archive], archive]:
+        raise ValueError("Unexpected ConstArpa training archive")
+    if (folder / "words.txt").read_bytes() != (root / "data/lang_books/words.txt").read_bytes():
+        raise ValueError("Incompatible ConstArpa word IDs")
+    kaldi_refresh.link(folder, root / "data" / language)
+
+
+def output(source, system):
+    if system not in SYSTEMS:
+        raise ValueError("Expected scale, wide or deep")
+    if system == "deep" and source.name != "expand":
+        raise ValueError("The deep tree requires the expanded lexicon")
+    root = source.parent / system / source.name
+    if root.resolve() != root:
+        raise ValueError("Refusing a symlinked evaluation workspace")
+    return root
+
+
+def graph_digest(root):
+    path = root / "exp/sat/graph_direct/HCLG.fst"
+    if path.resolve() != path or not path.stat().st_size:
+        raise ValueError("Expected a private, nonempty HCLG")
+    with path.open("rb") as file:
+        return file_digest(file, "sha256").hexdigest()
+
+
+def deep_graph(base, variant):
+    """Compile a new HCLG without sharing mkgraph's writable language caches."""
+    source, trained = workspace(base, variant), base / "deep/en"
+    root = output(source, "deep")
+    check_phones(trained / "data/lang", source / "data/lang_books")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with (base / ".tree-graph.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if root.exists():
+            raise FileExistsError(root)
+        with TemporaryDirectory(dir=root.parent) as tmp:
+            stage = Path(tmp) / "build"
+            copy_model(base, trained, stage)
+            shutil.copytree(
+                source / "data/lang_books",
+                stage / "data/lang_books",
+                ignore=shutil.ignore_patterns("tmp"),
+            )
+            for fourgram, name in ((False, "lang_full"), (True, "lang_fourgram")):
+                if (source / "data" / name / "source.md5").exists():
+                    const_arpa(source, stage, fourgram)
+            kaldi_tree.graph(stage, "en")
+            (stage / "HCLG.sha256").write_text(graph_digest(stage))
+            stage.rename(root)
+    # path.sh contains absolute utility paths and must follow the staged rename.
+    kaldi_setup.configure(root, "en", base / "source", base / "env/bin")
+    return root
+
+
 def transfer(base, variant, system, *, fourgram=False):
     """Share HCLG only when the tree, model transitions and feature settings agree."""
-    if system not in SYSTEMS:
-        raise ValueError("Expected scale or wide")
     source = workspace(base, variant)
+    root = output(source, system)
     trained = base / system / "en"
-    manifest(trained)
-    seed, sat = source / "exp/sat", trained / "exp/sat"
+    stamp = manifest(trained)
+    sat = trained / "exp/sat"
+    if system == "deep":
+        if stamp != manifest(root) or graph_digest(root) != (root / "HCLG.sha256").read_text():
+            raise ValueError("Mismatched deep graph or training manifest")
+        for name in (*FIXED, *MODELS):
+            if (root / "exp/sat" / name).read_bytes() != (sat / name).read_bytes():
+                raise ValueError(f"Deep acoustic fit changed: {name}")
+        const_arpa(source, root, fourgram)
+        return root
+    seed = source / "exp/sat"
     if (seed / ".complete").read_text() != manifest(base / "scale/en"):
         raise ValueError("Mismatched graph training manifest")
     check_phones(trained / "data/lang", source / "data/lang")
@@ -283,21 +368,13 @@ def transfer(base, variant, system, *, fourgram=False):
     expected = transitions(base, seed / "final.mdl")
     if not expected or any(transitions(base, sat / m) != expected for m in MODELS):
         raise ValueError("Incompatible transition model")
-    language = "lang_fourgram" if fourgram else "lang_full"
-    archive = kaldi_full.FOURGRAM.name if fourgram else "3-gram.pruned.1e-7.arpa.gz"
-    stamp = (source / "data" / language / "source.md5").read_text().split()
-    if stamp != [kaldi_full.CHECKSUMS[archive], archive]:
-        raise ValueError("Unexpected ConstArpa training archive")
-    root = source.parent / system / variant
-    if root.resolve() != root:
-        raise ValueError("Refusing a symlinked evaluation workspace")
     kaldi_setup.configure(root, "en", base / "source", base / "env/bin")
     kaldi_refresh.link(trained / "train.sha256", root / "train.sha256")
     for name in (*FIXED, *MODELS, ".complete"):
         kaldi_refresh.link(sat / name, root / "exp/sat" / name)
     kaldi_refresh.link(seed / "graph_direct", root / "exp/sat/graph_direct")
-    for name in ("lang_books", language):
-        kaldi_refresh.link(source / "data" / name, root / "data" / name)
+    kaldi_refresh.link(source / "data/lang_books", root / "data/lang_books")
+    const_arpa(source, root, fourgram)
     return root
 
 
@@ -320,14 +397,18 @@ def main():
     parser.add_argument("--fourgram", action="store_true", help="Use a prepared four-gram LM")
     args = parser.parse_args()
     base = args.base.resolve()
-    if args.action != "evaluate" and (args.system or args.split or args.fourgram):
-        parser.error("--system, --split and --fourgram are for evaluate only")
+    if args.action != "evaluate" and (args.split or args.fourgram):
+        parser.error("--split and --fourgram are for evaluate only")
+    if args.system and args.action not in ("graph", "evaluate"):
+        parser.error("--system is for graph or evaluate only")
     if args.action == "coverage":
         coverage(base)
     elif not args.variant:
         parser.error("Select control, multi or expand")
     elif args.action == "graph":
-        graph(base, args.variant)
+        if args.system == "wide" or (args.system == "deep" and args.variant != "expand"):
+            parser.error("Use graph with scale, or graph expand --system deep")
+        graph(base, args.variant, args.system or "scale")
     elif args.action == "rescore":
         rescore(base, args.variant)
     elif args.action == "evaluate":

@@ -197,8 +197,10 @@ def test_transfer_requires_matching_tree_and_actual_transitions(tmp_path, monkey
         (lang / "phones.txt").write_text("AH 1\n")
         (lang / "topo").write_text("same")
     (graph / "exp/sat/graph_direct").mkdir()
+    (graph / "exp/sat/graph_direct/words.txt").write_text("a 1\n")
     for name in ("lang_books", "lang_full", "lang_fourgram"):
         (graph / "data" / name).mkdir()
+        (graph / "data" / name / "words.txt").write_text("a 1\n")
     for name, archive in (
         ("lang_full", "3-gram.pruned.1e-7.arpa.gz"),
         ("lang_fourgram", "4-gram.arpa.gz"),
@@ -241,3 +243,82 @@ def test_evaluate_requires_explicit_allowed_split_and_parent(tmp_path, monkeypat
         (target, tmp_path / "en/data/confirm", "confirm", 2),
         (tmp_path, target, "scale/expand", "confirm"),
     ]
+
+
+def test_deep_rebuild_is_private_and_only_reuses_expanded_language_inputs(tmp_path, monkeypatch):
+    trained = tmp_path / "deep/en"
+    source = variants.workspace(tmp_path, "expand")
+    for folder in (trained / "data/lang", source / "data/lang_books"):
+        folder.mkdir(parents=True)
+        (folder / "topo").write_text("topology")
+        (folder / "phones.txt").write_text("AH_S 1\n#0 2\n")
+    books = source / "data/lang_books"
+    (books / "words.txt").write_text("expanded 1\n")
+    (books / "tmp").mkdir()
+    (books / "tmp/LG.fst").write_bytes(b"old LG")
+    for name, archive in (
+        ("lang_full", "3-gram.pruned.1e-7.arpa.gz"),
+        ("lang_fourgram", "4-gram.arpa.gz"),
+    ):
+        folder = source / "data" / name
+        folder.mkdir()
+        (folder / "source.md5").write_text(f"{variants.kaldi_full.CHECKSUMS[archive]} {archive}")
+        (folder / "words.txt").write_text("expanded 1\n")
+    sat = trained / "exp/sat"
+    (sat / "graph_direct").mkdir(parents=True)
+    (sat / "graph_direct/HCLG.fst").write_bytes(b"original vocabulary")
+    (trained / "train.sha256").write_text("deep")
+    (sat / ".complete").write_text("deep")
+    for name in (*variants.FIXED, *variants.MODELS):
+        (sat / name).write_bytes(b"deep")
+    old = source / "exp/sat/graph_direct"
+    old.mkdir(parents=True)
+    (old / "HCLG.fst").write_bytes(b"old tree")
+    monkeypatch.setattr(variants.kaldi_setup, "configure", lambda *_: None)
+
+    def compile_graph(root, lang):
+        cache = root / "data/lang_books/tmp"
+        assert lang == "en" and not cache.exists()
+        cache.mkdir()
+        (cache / "LG.fst").write_bytes(b"new LG")
+        assert (root / "exp/sat/tree").read_bytes() == b"deep"
+        out = root / "exp/sat/graph_direct"
+        out.mkdir()
+        (out / "words.txt").write_text("expanded 1\n")
+        (out / "HCLG.fst").write_bytes(b"new tree, expanded words")
+
+    monkeypatch.setattr(variants.kaldi_tree, "graph", compile_graph)
+    words = source / "data/lang_fourgram/words.txt"
+    words.write_text("expanded 2\n")
+    with pytest.raises(ValueError, match="word IDs"):
+        variants.graph(tmp_path, "expand", "deep")
+    assert not (tmp_path / "variants/en/deep/expand").exists()
+    words.write_text("expanded 1\n")
+    root = variants.graph(tmp_path, "expand", "deep")
+    assert root == tmp_path / "variants/en/deep/expand"
+    assert (books / "tmp/LG.fst").read_bytes() == b"old LG"
+    assert (old / "HCLG.fst").read_bytes() == b"old tree"
+    assert (sat / "graph_direct/HCLG.fst").read_bytes() == b"original vocabulary"
+    assert variants.transfer(tmp_path, "expand", "deep") == root
+    assert variants.transfer(tmp_path, "expand", "deep", fourgram=True) == root
+    with pytest.raises(FileExistsError):
+        variants.graph(tmp_path, "expand", "deep")
+    (sat / "final.mdl").write_bytes(b"retrained")
+    with pytest.raises(ValueError, match="acoustic fit"):
+        variants.transfer(tmp_path, "expand", "deep")
+    (sat / "final.mdl").write_bytes(b"deep")
+    (root / "exp/sat/graph_direct/HCLG.fst").write_bytes(b"old tree")
+    with pytest.raises(ValueError, match="deep graph"):
+        variants.transfer(tmp_path, "expand", "deep")
+
+
+def test_deep_graph_rejects_other_vocabularies_and_mismatched_phone_ids(tmp_path):
+    with pytest.raises(ValueError, match="expanded lexicon"):
+        variants.graph(tmp_path, "control", "deep")
+    for name, index in (("deep/en/data/lang", 1), ("variants/en/expand/data/lang_books", 2)):
+        folder = tmp_path / name
+        folder.mkdir(parents=True)
+        (folder / "phones.txt").write_text(f"AA_S {index}\n")
+    with pytest.raises(ValueError, match="phone IDs"):
+        variants.graph(tmp_path, "expand", "deep")
+    assert not (tmp_path / "variants/en/deep/expand").exists()
