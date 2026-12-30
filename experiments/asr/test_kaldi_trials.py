@@ -5,7 +5,9 @@ import pytest
 from experiments.asr import kaldi_trials as trials
 
 
-@pytest.mark.parametrize("split", ["train", "blind", "holdout", "fresh", "check"])
+@pytest.mark.parametrize(
+    "split", ["train", "blind", "official", "confirm", "holdout", "fresh", "check"]
+)
 def test_never_search_evaluation_labels(tmp_path, split):
     with pytest.raises(ValueError, match="dev and validation"):
         list(trials.trial(tmp_path, "seed", "en", split))
