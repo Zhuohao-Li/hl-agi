@@ -22,12 +22,17 @@ def check_speakers(data, count):
 def score(data, split, predictions):
     refs = kaldi_score._keyed(data / "text")
     ids = kaldi_score._keyed(data / "id_map.tsv")
-    if refs.keys() != predictions.keys() or refs.keys() != ids.keys():
+    if (
+        refs.keys() != predictions.keys()
+        or refs.keys() != ids.keys()
+        or any(len(row) != 1 for row in ids.values())
+    ):
         raise ValueError("Incomplete development predictions or references")
     keys = sorted(refs)
     kaldi_clean_dev.check_ids(split, [ids[key][0] for key in keys])
     if sum(map(len, refs.values())) != kaldi_clean_dev.SPLITS[split][1]:
         raise ValueError("Changed development word count")
+    kaldi_clean_dev.check_labels(split, {ids[k][0]: refs[k] for k in keys})
     return [
         (split, ids[k][0], len(refs[k]), len(predictions[k]), edits(refs[k], predictions[k]))
         for k in keys

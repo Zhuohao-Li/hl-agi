@@ -22,6 +22,13 @@ SPLITS = {
     "select": (612, 12313, "bc757d8e32369f6fe3babfd2af361d7884cc1c0d1c4e2b25615cec883dbb28d9"),
     "reserve": (1042, 20729, "62fcc3ef2ac6af5f54b209f944b75e94cd37106daaff9e336c77b8d4de647d30"),
 }
+# From SOURCE_SHA256 after English tokenization. Never needed by the decoder.
+LABELS = {
+    "practice": "c461499f834f763acb4015b304c92567531f62867fa6c1719e028fa1cea18e84",
+    "probe": "e3e2ce0422dd3f9b5055fe0e92cf54ffb1f583aadb7a4b58a1703a23d7e520b6",
+    "select": "9364f5a727e9921a5046c2cb6eea4f55902143e37568be7c8c64c96bea519812",
+    "reserve": "e468b7e03b0a4abc31c3da890f43cee9fd113bacbc50ebf6a6b3868fc7c90896",
+}
 
 
 def _used():
@@ -61,6 +68,13 @@ def check_ids(split, ids):
     return manifest
 
 
+def check_labels(split, labels):
+    """Bind normalized words to original recording IDs, independent of export order."""
+    rows = "".join(f"{key}\t{' '.join(words)}\n" for key, words in sorted(labels.items()))
+    if hashlib.sha256(rows.encode()).hexdigest() != LABELS[split]:
+        raise ValueError(f"Changed {split} recording IDs or reference text")
+
+
 def prepare(source, folder, split, jobs):
     import pyarrow.parquet as pq
     import soundfile as sf
@@ -91,11 +105,10 @@ def prepare(source, folder, split, jobs):
             hashes.add(digest)
             sf.write(path, pcm, rate, subtype="PCM_16")
             rows[key] = path, row["text"], f"clip{position[key]:04}", key
-    if (
-        rows.keys() != position.keys()
-        or sum(len(tokens(r[1], "en")) for r in rows.values()) != SPLITS[split][1]
-    ):
+    labels = {k: tokens(r[1], "en") for k, r in rows.items()}
+    if rows.keys() != position.keys() or sum(map(len, labels.values())) != SPLITS[split][1]:
         raise ValueError("Incomplete dev-clean sample")
+    check_labels(split, labels)
     base = kaldi_setup.BASE
     kaldi_setup.configure(root, "en", base / "source", base / "env/bin")
     counts = kaldi_data.write_rows("en", root, split, [rows[key] for key in ids])

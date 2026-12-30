@@ -18,6 +18,8 @@ def test_speaker_grouping_cannot_pool_recordings(tmp_path):
 def test_complete_independent_word_edits(tmp_path, monkeypatch):
     digest = hashlib.sha256(b"10-2-0001\n12-4-0000\n").hexdigest()
     monkeypatch.setitem(evaluate.kaldi_clean_dev.SPLITS, "tiny", (2, 3, digest))
+    labels = hashlib.sha256(b"10-2-0001\tgood morning\n12-4-0000\thello\n").hexdigest()
+    monkeypatch.setitem(evaluate.kaldi_clean_dev.LABELS, "tiny", labels)
     (tmp_path / "id_map.tsv").write_text("a 10-2-0001\nb 12-4-0000\n")
     refs = tmp_path / "text"
     refs.write_text("a good morning\nb hello\n")
@@ -30,4 +32,12 @@ def test_complete_independent_word_edits(tmp_path, monkeypatch):
         evaluate.score(tmp_path, "tiny", {"a": predicted["a"]})
     refs.write_text("a morning\nb hello\n")
     with pytest.raises(ValueError, match="word count"):
+        evaluate.score(tmp_path, "tiny", predicted)
+    for changed in ("a good evening\nb hello\n", "a hello\nb good morning\n"):
+        refs.write_text(changed)
+        with pytest.raises(ValueError, match="reference text"):
+            evaluate.score(tmp_path, "tiny", predicted)
+    refs.write_text("b hello\na good morning\n")
+    (tmp_path / "id_map.tsv").write_text("a 10-2-0001 extra\nb 12-4-0000\n")
+    with pytest.raises(ValueError, match="Incomplete"):
         evaluate.score(tmp_path, "tiny", predicted)
