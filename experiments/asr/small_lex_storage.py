@@ -8,6 +8,7 @@ the homophone suffixes. No alignment model or external dictionary is shipped.
 import hashlib
 import struct
 from io import BytesIO
+from itertools import pairwise
 
 import numpy as np
 
@@ -88,9 +89,71 @@ def _expand(keys, order, body, first):
     return small_lex._homophones(paths, first)[1]
 
 
+def _front(raw):
+    """Words sharing the same training frequency usually form alphabetical runs."""
+    count, size = struct.unpack_from("<II", raw, 40)
+    start = 48 + count
+    names = raw[start : start + size].splitlines()
+    # Keep 0..31 free for prefix lengths. Preserve unusual spellings verbatim.
+    if not count or len(names) != count or any(min(w, default=0) < 32 for w in names):
+        return raw
+    runs = np.cumsum([0] + [a > b for a, b in pairwise(names)])
+    order = sorted(range(count), key=names.__getitem__)
+    ids = runs[order].astype("<u4").view("u1").reshape(-1, 4)
+    encoded = bytearray()
+    prev = b""
+    for i in order:
+        name = names[i]
+        n = 0
+        while n < min(31, len(prev), len(name)) and prev[n] == name[n]:
+            n += 1
+        encoded.append(n)
+        encoded.extend(name[n:])
+        prev = name
+    return (
+        b"LEX2"
+        + raw[4:44]
+        + struct.pack("<I", len(encoded))
+        + raw[48:start]
+        + ids.T.tobytes()
+        + encoded
+        + raw[start + size :]
+    )
+
+
+def _unfront(raw):
+    count, size = struct.unpack_from("<II", raw, 40)
+    start = 48 + count
+    pos = start + 4 * count
+    ids = np.frombuffer(raw, "u1", 4 * count, start).reshape(4, count).T.copy().view("<u4").ravel()
+    encoded = raw[pos : pos + size]
+    slots = np.flatnonzero(np.frombuffer(encoded, "u1") < 32).tolist()
+    if len(encoded) != size or not count or len(slots) != count or slots[0]:
+        raise ValueError("Invalid English prefix stream")
+    names = []
+    prev = b""
+    for i, j in zip(slots, slots[1:] + [size], strict=True):
+        if encoded[i] > len(prev) or j == i + 1:
+            raise ValueError("Invalid English prefix length")
+        prev = prev[: encoded[i]] + encoded[i + 1 : j]
+        names.append(prev)
+    # A stable sort restores word IDs because order inside each run is unchanged.
+    words = b"\n".join(names[i] for i in np.argsort(ids, kind="stable"))
+    return (
+        b"LEX1"
+        + raw[4:44]
+        + struct.pack("<I", len(words))
+        + raw[48:start]
+        + words
+        + raw[pos + size :]
+    )
+
+
 def transform(raw, labels, first, inverse):
-    """Change only the last LEX1 field, preserving every word ID and cost."""
-    if raw[:36] != b"LEX1" + hashlib.sha256(labels).digest():
+    """Preserve every word ID, cost and phone while grouping similar spellings."""
+    if inverse and len(raw) >= 48 and raw.startswith(b"LEX2"):
+        raw = _unfront(raw)
+    if len(raw) < 48 or raw[:36] != b"LEX1" + hashlib.sha256(labels).digest():
         raise ValueError("Wrong base vocabulary")
     _, count, size = struct.unpack_from("<III", raw, 36)
     start = 48 + count
@@ -107,4 +170,4 @@ def transform(raw, labels, first, inverse):
     if len(paths) != len(keys) or not all(paths):
         raise ValueError("Invalid pronunciation count")
     aligned, extra = _align(keys, paths)
-    return raw[:end] + aligned[order].tobytes() + extra
+    return _front(raw[:end] + aligned[order].tobytes() + extra)

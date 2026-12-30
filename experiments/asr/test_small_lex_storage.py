@@ -60,3 +60,27 @@ def test_restore_lexicon_before_graph(tmp_path):
     small_graph_storage.restore_graphs(tmp_path)
     assert rare.read_bytes() == lzma.compress(_raw())
     assert (folder / "graph.xz").read_bytes() == graph
+
+
+def test_sorted_name_runs_keep_ids_and_costs():
+    # More than 256 runs, non-ASCII, an apostrophe, and common prefixes longer than 31.
+    words = [f"word-{i:04d}".encode() for i in range(512)][::-1]
+    words.extend([b"don't", b"pa'ge", b"a" * 40, b"a" * 40 + b"b", "façade".encode()])
+    text = b"\n".join(words)
+    costs = bytes(i % 256 for i in range(len(words)))
+    header = b"LEX1" + bytes(32) + struct.pack("<III", 2, len(words), len(text))
+    data = header + costs + text + b"\0opaque pronunciations"
+    packed = small_lex_storage._front(data)
+    assert packed.startswith(b"LEX2")
+    assert small_lex_storage._unfront(packed) == data
+    with pytest.raises(ValueError, match="prefix"):
+        small_lex_storage._unfront(packed[:-50])
+
+
+def test_legacy_aligned_names_still_decode():
+    data = _raw()
+    keys = [b"a", b"bb", b"knight", b"night", b"q", b"x"]
+    raw_paths = [b"\x01", b"\x02", b"\x03\x04", b"\x03\x04", b"\x05\x06", b"\x07\x08\x09"]
+    phones, extra = small_lex_storage._align(keys, raw_paths)
+    legacy = data[:53] + phones[small_lex_storage._order(keys)].tobytes() + extra
+    assert small_lex_storage.transform(legacy, _LABELS, _FIRST, True) == data
