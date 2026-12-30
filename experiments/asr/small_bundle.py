@@ -18,6 +18,7 @@ MODULES = (
     "small_context",
     "small_en",
     "small_en_entropy",
+    "small_extended",
     "small_graph",
     "small_graph_en",
     "small_graph_storage",
@@ -105,6 +106,7 @@ def build(
     mmi_zh=None,
     refine_zh=False,
     word_pairs=False,
+    extended_pairs=False,
     english_entropy=False,
     english_predictive=False,
     english_step=None,
@@ -117,6 +119,8 @@ def build(
 
     if refine_zh and not adapted:
         raise ValueError("--refine-zh requires speaker bases")
+    if extended_pairs:
+        word_pairs = True
     if word_pairs and lexicon is None:
         raise ValueError("--word-pairs requires --lexicon")
     if english_topic is not None and not english_syntax:
@@ -196,6 +200,8 @@ def build(
                             assets / "en_graph",
                             assets / "en_lm",
                             root / "data/lang_books/words.txt",
+                            extended=extended_pairs,
+                            lexicon=lexicon,
                         )
             else:
                 codec.pack(root, assets / "zh_lm", budget=15_000_000)
@@ -250,6 +256,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--word-pairs", action="store_true", help="Score common contexts of new English words"
     )
+    parser.add_argument(
+        "--extended-pairs",
+        action="store_true",
+        help="Use more rare-word pairs, trigrams and alternate pronunciations (implies --word-pairs)",
+    )
     args = parser.parse_args()
     sizes = build(
         args.output,
@@ -260,6 +271,7 @@ if __name__ == "__main__":
         mmi_zh=args.mmi_zh,
         refine_zh=args.refine_zh,
         word_pairs=args.word_pairs,
+        extended_pairs=args.extended_pairs,
         english_entropy=args.english_entropy,
         english_predictive=args.english_predictive,
         english_step=args.english_step,

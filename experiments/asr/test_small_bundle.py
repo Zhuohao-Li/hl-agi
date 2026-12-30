@@ -252,7 +252,8 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
         events.append("grammar")
         return root / "data/lang_books"
 
-    def extend(source, target):
+    def extend(source, target, *, bin_dir):
+        assert bin_dir == tmp_path
         assert (source / small_lex.NAME).read_bytes() == b"new words" and target == root
         (target / "data/lang_fourgram").mkdir(parents=True)
         events.append("extend")
@@ -350,3 +351,11 @@ def test_mandarin_refinement_applies_to_both_chinese_bases_only(tmp_path, monkey
 def test_extra_word_context_requires_expanded_english_lexicon(tmp_path):
     with pytest.raises(ValueError, match="requires --lexicon"):
         small_bundle.build(tmp_path / "bad.pyz", 100, word_pairs=True)
+    with pytest.raises(ValueError, match="requires --lexicon"):
+        small_bundle.build(tmp_path / "bad.pyz", 100, extended_pairs=True)
+
+
+def test_compact_app_only_includes_context_decoder():
+    assert "small_extended" in small_bundle.MODULES
+    assert "small_extended_build" not in small_bundle.MODULES
+    assert not any(name.endswith("_fit") for name in small_bundle.MODULES)

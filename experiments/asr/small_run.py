@@ -51,7 +51,7 @@ def _graph(name, work, seeds, bin_dir):
         # before composing the decoder, keeping the original n-gram IDs intact.
         folder = small_graph.unpack(graph, root, bin_dir, compile_graph=False)
         small_en.unpack(seeds / "en_lm", root, bin_dir)
-        small_lex.unpack(graph, root)
+        small_lex.unpack(graph, root, bin_dir=bin_dir)
         for asset in ("calibrate", "syntax.bin", "topic.bin"):
             if (graph / asset).is_file():
                 (root / "data/lang_fourgram" / asset).write_bytes((graph / asset).read_bytes())
