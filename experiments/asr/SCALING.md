@@ -106,3 +106,42 @@ done
 ```
 
 [对照程序](kaldi_causal_eval.py)只用扩容后的 SAT 和 direct 图，保持解码参数一致。每种语言的内部开发集只有一位说话人，按原始录音编号排序，每三句清空历史，四组首句都必须逐词一致。普通话从 125/188 降至 110/188，英文从 118/501 降至 113/501。这里模拟的是按句到达的适配，不能与使用完整批次统计的开发分数直接比较。
+
+## 跨说话人复核
+
+从 AISHELL-1 的 dev 和 LibriSpeech 的 dev-clean 各取 40 人，每人按长度分层取 3 句。选取时排除旧验证录音。这个分区用于比较预选方案，后续还能据此选系统，因此与盲测分开报告。[逐句计数](kaldi-scale-confirm.csv)保留原始 ID 和编辑次数。以下结果使用同一套约 13 小时的声学参数，每句独立识别。
+
+| 分区 | 初版扩容规则 | 只换一条规则 | 进一步改动 |
+| --- | ---: | ---: | ---: |
+| 英文 2,564 词 | 489 · 19.07% | 扩词后 481 · 18.76% | — |
+| 普通话 1,735 字 | 369 · 21.27% | 按变换选择 352 · 20.29% | 新闻重排 350 · 20.17% |
+
+英文按 OpenSLR 11 的一元概率和可用发音新增一万词，重建词 ID 对应的图和语言表。普通话的[新闻重排](kaldi_news.py)用双向字串计数重新比较候选，语料包括训练转写及 2011–2013 年 [WMT News Crawl](https://data.statmt.org/news-crawl/zh/)，参见[使用说明](https://statmt.org/wmt20/translation-task.html)和 [Barrault 等的论文](https://aclanthology.org/2020.wmt-1.1/)。新闻索引和额外词图合计约增加 102 MiB，本次比按变换选择少错 2 字。
+
+同样的 80 人各组成一个三句会话，按录音 ID 排序，单独测量上节的历史适配。首句均与独立解码完全相同。每行保持同一模型和解码参数，只增加前面一至两句的录音。
+
+| direct 单路 | 无历史 | 有历史 | 第二句错误数 | 第三句错误数 |
+| --- | ---: | ---: | ---: | ---: |
+| 英文 | 557 · 21.72% | 523 · 20.40% | 134 → 120 | 236 → 216 |
+| 普通话 | 387 · 22.31% | 321 · 18.50% | 119 → 86 | 163 → 130 |
+
+在前述扩容实验的基础上运行以下命令。首次需下载验证音频和新闻语料。扩词图只需构建一次。
+
+```sh
+uv run --with pyarrow==21.0.0 python -m experiments.asr.kaldi_confirm --audit
+.venv/bin/python -m experiments.asr.kaldi_news
+for lang in en zh; do
+  .venv/bin/python -m experiments.asr.kaldi_scale_decode "$lang" seed confirm --shared-only
+done
+.venv/bin/python -m experiments.asr.kaldi_scale_decode zh scale confirm --graphs words
+.venv/bin/python -m experiments.asr.kaldi_scale_decode en scale confirm
+.venv/bin/python -m experiments.asr.kaldi_full --root .cache/kaldi/scale/en --split confirm
+for action in graph decode rescore; do
+  .venv/bin/python -m experiments.asr.kaldi_variants "$action" expand
+done
+.venv/bin/python -m experiments.asr.kaldi_variants evaluate expand --system scale --split confirm
+.venv/bin/python -m experiments.asr.kaldi_shortlist > runs/scale-confirm.csv
+.venv/bin/python -m experiments.asr.kaldi_causal_eval confirm
+.venv/bin/python -m experiments.asr.kaldi_listen en .cache/asr/holdout/en-0006.wav --lm expanded
+.venv/bin/python -m experiments.asr.kaldi_listen zh .cache/asr/holdout/zh-0017.wav --lm gated
+```
