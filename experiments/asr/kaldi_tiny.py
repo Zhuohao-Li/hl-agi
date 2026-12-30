@@ -20,17 +20,26 @@ class Tiny:
         magic, digest, n, k, q, bw, flag = fmt.unpack_from(grammar)
         labels = words if isinstance(words, bytes) else Path(words).read_bytes()
         if (
-            magic not in (b"TC01", b"TC02")
+            magic not in (b"TC01", b"TC02", b"TC03")
             or hashlib.sha256(labels).digest() != digest
             or n != len(labels.splitlines())
             or k != 160
-            or (flag != 3 and (magic != b"TC02" or flag != 7))
+            or (flag != 3 and (magic == b"TC01" or flag != 7))
             or not q
             or not bw
         ):
             raise ValueError("Wrong English grammar or word file")
         self.common = bool(flag & 4)
         raw = lzma.decompress(grammar[fmt.size :])
+        if magic == b"TC03":
+            start = 2 * n + k * k
+            mask = np.unpackbits(np.frombuffer(raw, "u1", k**3 // 8, start)).astype(bool)
+            values = raw[start + k**3 // 8 :]
+            if len(values) != int(mask.sum()) or b"\0" in values:
+                raise ValueError("Invalid English class mask")
+            cube = np.zeros(k**3, "u1")
+            cube[mask] = np.frombuffer(values, "u1")
+            raw = raw[:start] + cube.tobytes()
         if len(raw) != 2 * n + k * k + k**3:
             raise ValueError("Malformed English grammar")
         self.group = np.frombuffer(raw, "u1", n)
@@ -39,7 +48,7 @@ class Tiny:
         self.pair = raw[n : n + k * k].reshape(k, k) / bw
         self.triple = raw[n + k * k :].reshape(k, k, k) / q
         self.binding = None
-        if magic == b"TC02":
+        if magic != b"TC01":
             self.binding = hashlib.sha256(grammar).digest()
             if neighbors[:32] != self.binding:
                 raise ValueError("Mismatched English class and neighbor tables")

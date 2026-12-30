@@ -68,6 +68,12 @@ def _top(values, count):
     return np.r_[stronger, tied]
 
 
+def _sparse(cube):
+    """One occupancy bit per class triple followed by the nonzero signed costs."""
+    values = np.frombuffer(cube, "u1")
+    return np.packbits(values != 0).tobytes() + values[values != 0].tobytes()
+
+
 def from_counts(source, rank, counts, *, common=False):
     digest, group, un, bi, tri = source
     two, three, left, right = counts
@@ -84,9 +90,9 @@ def from_counts(source, rank, counts, *, common=False):
     def code(x, scale):
         return np.rint(x * scale).clip(-127, 127).astype("i1").tobytes()
 
-    header = struct.pack("<4s32sIBBBB", b"TC02", digest, len(group), K, 2, 4, 7 if common else 3)
-    raw = group.tobytes() + code(un, 4) + code(bi, 4) + code(sparse, 2)
-    grammar = header + lzma.compress(raw, preset=3)
+    header = struct.pack("<4s32sIBBBB", b"TC03", digest, len(group), K, 2, 4, 7 if common else 3)
+    raw = group.tobytes() + code(un, 4) + code(bi, 4) + _sparse(code(sparse, 2))
+    grammar = header + lzma.compress(raw)
     ids = np.argsort(rank)[:TOP]
     raw = ids.astype("<u4").tobytes()
     for pairs, table in ((two.T, left), (two, right)):
@@ -95,7 +101,7 @@ def from_counts(source, rank, counts, *, common=False):
         score = np.log((table + 2000 * prior) / (table.sum(axis=1, keepdims=True) + 2000) / prior)
         score[:, :2] = 0
         raw += code(score, 2)
-    return grammar, hashlib.sha256(grammar).digest() + lzma.compress(raw, preset=3)
+    return grammar, hashlib.sha256(grammar).digest() + lzma.compress(raw)
 
 
 def from_tokens(tokens, rank, syntax, words, *, common=False):
@@ -105,7 +111,7 @@ def from_tokens(tokens, rank, syntax, words, *, common=False):
 
 def _topic(grammar, rank, semantic):
     """Keep eight coarse directions for the 13,500 most frequent words."""
-    if grammar[:4] != b"TC02" or semantic[:36] != b"LSA1" + grammar[4:36]:
+    if grammar[:4] not in (b"TC02", b"TC03") or semantic[:36] != b"LSA1" + grammar[4:36]:
         raise ValueError("Mismatched English grammar and association profiles")
     vectors = np.frombuffer(lzma.decompress(semantic[36:]), "i1").reshape(len(rank), 16)
     table = np.zeros((len(rank), 8), "i1")

@@ -236,3 +236,22 @@ def test_restore_backoff_only_for_unseen_pairs_of_frequent_words(payloads, model
         assert new[0] == pytest.approx(old[0] + change)
         assert new[1:5] == old[1:5]
         assert new[5] == pytest.approx(old[5] - change)
+
+
+def test_sparse_costs_keep_scores_and_bind_neighbors(payloads, model):
+    grammar, neighbors, words = payloads
+    header = b"TC03" + grammar[4:44]
+    raw = lzma.decompress(grammar[44:])
+    dense = raw[: -(160**3)]
+    mask = kaldi_tiny_fit._sparse(raw[-(160**3) :])
+    stream = header + lzma.compress(dense + mask)
+    bound = hashlib.sha256(stream).digest() + neighbors
+    sparse = kaldi_tiny.Tiny(stream, bound, words)
+    for attr in ("group", "unigram", "pair", "triple", "left", "right", "rank"):
+        assert np.array_equal(getattr(sparse, attr), getattr(model, attr))
+    assert sparse.binding == bound[:32]
+    with pytest.raises(ValueError, match="Mismatched"):
+        kaldi_tiny.Tiny(stream, hashlib.sha256(grammar).digest() + neighbors, words)
+    for bad in (mask[:-1], mask[:-1] + b"\0", mask + b"x"):
+        with pytest.raises(ValueError, match="class mask"):
+            kaldi_tiny.Tiny(header + lzma.compress(dense + bad), bound, words)
