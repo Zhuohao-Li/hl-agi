@@ -1,3 +1,5 @@
+import bz2
+import lzma
 import struct
 import zlib
 
@@ -33,3 +35,27 @@ def test_integer_prediction_handles_extreme_residuals(n):
     name = "acoustic/zh.sat"
     seed = zlib.compress(original)
     assert codec.restore(name, codec.store(name, seed)) == seed
+
+
+def test_relative_prediction_preserves_escapes_and_weights():
+    # Identical header to SAT1 except for two step sizes and a reserved byte.
+    width = 1 + 4 + 2 + 53 + 2
+    prefix = _sat(53)[5 : -(8 + 4 * 3 * 2) * width]
+    weights = np.arange(2 * width, dtype="<f4").tobytes()
+    v = np.resize(np.array([-32767, 32767, -128, -127, 0, 127, 128], "i4"), width * 3 * 4)
+    raw = b"SAT2" + struct.pack("<HHB", 24, 48, 0) + prefix + weights
+    raw += np.where(abs(v) <= 127, v, -128).astype("i1").tobytes()
+    raw += v[abs(v) > 127].astype("<i2").tobytes()
+    packed = predictor.transform(raw)
+    assert packed.startswith(predictor.RELATIVE)
+    assert predictor.transform(packed, inverse=True) == raw
+    name = "acoustic/en.sat"
+    stored = codec._MAGIC + lzma.compress(packed)
+    assert codec.restore(name, stored) == bz2.compress(raw)
+    assert codec.restore(name, codec.store(name, bz2.compress(raw))) == bz2.compress(raw)
+    with pytest.raises(ValueError, match="Truncated"):
+        predictor.transform(raw[:-1])
+    with pytest.raises(ValueError, match="Trailing"):
+        predictor.transform(packed + b"!", inverse=True)
+    unknown = bz2.compress(b"other")
+    assert codec.store(name, unknown) == unknown

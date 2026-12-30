@@ -5,6 +5,7 @@ characters are ranked by the number of extensions already present in the
 current order. This puts common choices near zero without storing a new table.
 """
 
+import bz2
 import lzma
 import struct
 import zlib
@@ -128,6 +129,11 @@ def store(name, data, *, bos=None):
         if not raw.startswith(b"SAT1"):
             return data
         payload = small_sat_storage.transform(raw) if b"<DIMENSION> " in raw else raw
+    elif name in _SAT and data.startswith(b"BZh"):
+        raw = bz2.decompress(data)
+        if not raw.startswith(b"SAT2"):
+            return data
+        payload = small_sat_storage.transform(raw)
     elif name == _SUFFIX and data.startswith(b"KN4\x01"):
         raw = zlib.decompress(data[36:])
         # The packaged Kaldi vocabulary appends <s> and </s> after the lexicon.
@@ -153,6 +159,8 @@ def restore(name, data):
         raise ValueError("Corrupt ASR storage stream") from exc
     if name in _SAT and payload.startswith(small_sat_storage.MAGIC):
         return zlib.compress(small_sat_storage.transform(payload, inverse=True))
+    if name in _SAT and payload.startswith(small_sat_storage.RELATIVE):
+        return bz2.compress(small_sat_storage.transform(payload, inverse=True))
     if name in _SAT and payload.startswith(b"SAT1"):
         return zlib.compress(payload)
     if name == _SUFFIX and payload.startswith(b"KN4\x01") and len(payload) > 38:

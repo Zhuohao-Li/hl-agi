@@ -1,4 +1,4 @@
-"""Lossless running-mean prediction for the four SAT1 fixed-point arrays.
+"""Lossless running-mean prediction for SAT1 and SAT2 fixed-point arrays.
 
 Within each PDF, the preceding Gaussians give a useful predictor. A shared
 feature mean counts as one prior observation. Encode signed residuals with
@@ -12,7 +12,9 @@ import numpy as np
 from . import small_acoustic as sat
 
 MAGIC = b"SPR1"
+RELATIVE = b"SPR2"
 _BITS = (5, 3, 3, 3)  # means, log precisions, and their two alignment deltas
+_REL_BITS = (1, 1, 4, 4)
 
 
 def _residual(mat, count, bias, inverse):
@@ -31,8 +33,10 @@ def _residual(mat, count, bias, inverse):
 
 def transform(payload, *, inverse=False):
     stream = BytesIO(payload)
-    sat._expect(stream, MAGIC if inverse else b"SAT1")
-    sat._take(stream, 1)
+    relative = payload.startswith(RELATIVE if inverse else b"SAT2")
+    original_tag, packed_tag = (b"SAT2", RELATIVE) if relative else (b"SAT1", MAGIC)
+    sat._expect(stream, packed_tag if inverse else original_tag)
+    sat._take(stream, 5 if relative else 1)
     for _ in range(len(sat._SIDE) + 1):
         part = sat._take(stream, sat._size(stream))
     dim, pdfs = sat._shape(part)
@@ -40,20 +44,28 @@ def transform(payload, *, inverse=False):
     if not count.min():
         raise ValueError("Empty Gaussian mixture")
     width = int(count.sum())
-    sat._take(stream, width * 8)  # Original floating-point weights of both models.
     buf = BytesIO()
-    buf.write(b"SAT1" if inverse else MAGIC)
+    buf.write(original_tag if inverse else packed_tag)
     buf.write(payload[4 : stream.tell()])
+    weights = sat._take(stream, width * 8)
+    if relative:
+        # Separate the nearly constant high bytes of each float.
+        shape = (4, -1) if inverse else (-1, 4)
+        weights = np.frombuffer(weights, "u1").reshape(shape).T.tobytes()
+    buf.write(weights)
     size = dim * width
 
     def read(n, dtype):
         return np.frombuffer(sat._take(stream, int(n) * np.dtype(dtype).itemsize), dtype)
 
     if not inverse:
-        raw = read(8 * size, "u1").reshape(2, -1).T.copy().view("<i2")
+        if relative:
+            raw = sat._read_codes(stream, 4 * size)
+        else:
+            raw = read(8 * size, "u1").reshape(2, -1).T.copy().view("<i2")
         original = raw.reshape(4, dim, width)
     out = []
-    for i, bits in enumerate(_BITS):
+    for i, bits in enumerate(_REL_BITS if relative else _BITS):
         shifts = np.arange(bits, dtype="u1")
         if not inverse:
             mat = original[i].astype("i4")
@@ -77,7 +89,13 @@ def transform(payload, *, inverse=False):
             mat = ((codes >> 1) ^ -(codes & 1)).reshape(dim, width)
             out.append(_residual(mat, count, bias, True))
     if inverse:
-        buf.write(np.stack(out).astype("<i2").view("u1").reshape(-1, 2).T.tobytes())
+        values = np.stack(out)
+        if values.min() < (-32767 if relative else -32768) or values.max() > 32767:
+            raise ValueError("SAT residual overflow")
+        if relative:
+            sat._write_codes(buf, values.ravel())
+        else:
+            buf.write(values.astype("<i2").view("u1").reshape(-1, 2).T.tobytes())
     if stream.read(1):
         raise ValueError("Trailing SAT parameters")
     return buf.getvalue()

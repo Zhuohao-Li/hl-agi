@@ -158,18 +158,27 @@ def pack_relative(sat, sat_step=24, si_step=48):
     buf.write(counts + weights + w)
     # Dimension-major byte streams. Reserve -128 as an escape for wider codes.
     q = np.concatenate((qa, qb)).transpose(0, 2, 1).flatten()
-    wide = np.abs(q) > 127
-    buf.write(np.where(wide, -128, q).astype("i1").tobytes())
-    buf.write(q[wide].astype("<i2").tobytes())
+    _write_codes(buf, q)
     return bz2.compress(buf.getvalue())
 
 
-def _unpack_relative(stream, total, dim, sat_step, si_step):
-    q = np.frombuffer(_take(stream, 4 * total * dim), "i1").astype("f8")
+def _write_codes(buf, q):
+    wide = np.abs(q) > 127
+    buf.write(np.where(wide, -128, q).astype("i1").tobytes())
+    buf.write(q[wide].astype("<i2").tobytes())
+
+
+def _read_codes(stream, n):
+    q = np.frombuffer(_take(stream, n), "i1").astype("i4")
     wide = q == -128
     q[wide] = np.frombuffer(_take(stream, 2 * int(wide.sum())), "<i2")
     if np.any(np.abs(q[wide]) < 128) or np.any(q[wide] == -32768):
         raise ValueError("Invalid SAT2 wide code")
+    return q
+
+
+def _unpack_relative(stream, total, dim, sat_step, si_step):
+    q = _read_codes(stream, 4 * total * dim).astype("f8")
     qa, qb = q.reshape(2, 2, dim, total).transpose(0, 1, 3, 2)
     first = _restore(qa, (0, 0), sat_step / 1000)
     second = _restore(qb, first, si_step / 1000)
