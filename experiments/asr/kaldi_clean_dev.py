@@ -31,12 +31,19 @@ LABELS = {
 }
 
 
-def _used():
-    result = set()
+def practice_groups():
+    """Original export order within each calibration partition."""
+    result = defaultdict(list)
     for report in ("context-confirm-en", "mmi-validation-en", "context-development-en"):
         with Path(__file__).with_name(f"{report}.csv").open() as f:
-            result.update(row["id"] for row in csv.DictReader(f))
-    return result
+            for row in csv.DictReader(f):
+                split = row.get("sample", row.get("split", "validation"))
+                result[split].append(row["id"])
+    return dict(result)
+
+
+def _used():
+    return {key for ids in practice_groups().values() for key in ids}
 
 
 def partition(keys, used):

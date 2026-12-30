@@ -107,7 +107,7 @@ def _system(paths, reference, lm, lex):
 def _examples(inputs, *, practice=False):
     # Validate the whole identity/label union before touching any candidates.
     # Keep this snapshot so the fit cannot reopen a different transcript.
-    batches, labels = [], {}
+    batches, labels, assignments = [], {}, []
     for folder, split, directory in inputs:
         root = Path(folder).resolve()
         data = Path(directory)
@@ -119,11 +119,21 @@ def _examples(inputs, *, practice=False):
             if len(identity) != 1 or identity[0] in labels or not refs[key]:
                 raise ValueError("Missing or repeated calibration identity")
             labels[identity[0]] = refs[key]
+        assignments.append((split, [mapping[k][0] for k in sorted(mapping)]))
         batches.append((root, split, refs))
     if practice:
         from . import kaldi_clean_dev
 
         kaldi_clean_dev.check_labels("practice", labels)
+        # A jointly permuted transcript and ID map still has the right
+        # label digest. Check the assignment to the anonymous lattice keys too.
+        original = kaldi_clean_dev.practice_groups()
+        for split, ordered in assignments:
+            if split in original:
+                if ordered != original[split]:
+                    raise ValueError(f"Changed practice assignment in {split}")
+            else:
+                kaldi_clean_dev.check_ids("practice", ordered)
     for root, split, refs in batches:
         enabled = kaldi_gate.by_utterance(root, split)
         if enabled.keys() != refs.keys():

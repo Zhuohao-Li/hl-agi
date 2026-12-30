@@ -228,6 +228,9 @@ def test_native_pipeline_without_labels_then_offline_fit(recipe, monkeypatch, sy
 def test_calibration_command_accepts_only_all_practice_labels(tmp_path, monkeypatch):
     from experiments.asr import kaldi_clean_dev
 
+    monkeypatch.setattr(
+        kaldi_clean_dev, "practice_groups", lambda: {"first": ["two"], "second": ["one"]}
+    )
     digest = hashlib.sha256(b"one\ta\ntwo\tthe\n").hexdigest()
     monkeypatch.setitem(kaldi_clean_dev.LABELS, "practice", digest)
     args = []
@@ -271,6 +274,27 @@ def test_no_pooled_adaptation_for_calibration_command(tmp_path, monkeypatch):
     (data / "utt2spk").write_text("u spk\nv spk\n")
     digest = hashlib.sha256(b"one\ta\ntwo\tthe\n").hexdigest()
     monkeypatch.setitem(kaldi_clean_dev.LABELS, "practice", digest)
+    ids = hashlib.sha256(b"one\ntwo\n").hexdigest()
+    monkeypatch.setitem(kaldi_clean_dev.SPLITS, "practice", (2, 2, ids))
     monkeypatch.setattr(fit.kaldi_gate, "by_utterance", lambda *_: {"u": False, "v": False})
     with pytest.raises(ValueError, match="independent"):
         fit.main(["--input", str(tmp_path), "merged", str(data)])
+
+
+@pytest.mark.parametrize("split", ["practice", "confirm"])
+def test_cannot_swap_calibration_labels_and_ids_together(tmp_path, monkeypatch, split):
+    from experiments.asr import kaldi_clean_dev
+
+    data = tmp_path / "data" / split
+    data.mkdir(parents=True)
+    (data / "text").write_text("u the\nv a\n")
+    (data / "id_map.tsv").write_text("v one\nu two\n")
+    (data / "utt2spk").write_text("u s1\nv s2\n")
+    digest = hashlib.sha256(b"one\ta\ntwo\tthe\n").hexdigest()
+    ids = hashlib.sha256(b"one\ntwo\n").hexdigest()
+    monkeypatch.setitem(kaldi_clean_dev.LABELS, "practice", digest)
+    monkeypatch.setitem(kaldi_clean_dev.SPLITS, "practice", (2, 2, ids))
+    monkeypatch.setattr(kaldi_clean_dev, "practice_groups", lambda: {"confirm": ["one", "two"]})
+    monkeypatch.setattr(fit.kaldi_gate, "by_utterance", lambda *_: pytest.fail("Used wrong labels"))
+    with pytest.raises(ValueError, match="practice"):
+        fit.main(["--input", str(tmp_path), split, str(data)])

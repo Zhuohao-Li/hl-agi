@@ -20,6 +20,12 @@ def test_partition_is_disjoint_and_stratified_by_reader():
 
 
 def test_previous_samples_are_fixed():
+    assert {k: len(v) for k, v in dev.practice_groups().items()} == {
+        "confirm": 120,
+        "validation": 36,
+        "arbiter": 240,
+        "reserve": 240,
+    }
     keys = sorted(dev._used())
     assert len(keys) == 636
     assert dev.check_ids("practice", keys).splitlines() == keys
