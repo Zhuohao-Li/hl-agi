@@ -15,8 +15,10 @@ from . import (
     kaldi_decode,
     kaldi_full,
     kaldi_fusion,
+    kaldi_gate,
     kaldi_large,
     kaldi_mbr,
+    kaldi_news,
     kaldi_recipe,
     kaldi_rescore,
     kaldi_scaled,
@@ -29,7 +31,7 @@ from .kaldi_setup import BASE
 _UTT = "speaker-000001"
 _MODES = {
     "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled"),
-    "zh": ("lm3", "words", "dense", "direct", "hl", "ensemble", "scaled"),
+    "zh": ("lm3", "words", "dense", "direct", "hl", "ensemble", "scaled", "gated", "news"),
 }
 
 
@@ -75,10 +77,18 @@ def _stage(work, source, wav, lm):
     return graph, work / graphdir / "words.txt"
 
 
-def _ensemble(work, source, lang, wav, *, scaled=False):
+def _ensemble(work, source, lang, wav, *, mode="ensemble"):
     _stage(work, source, wav, "direct")
     kaldi_recipe.features(work, lang, "listen", 1)
     kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
+    if mode == "gated":
+        return kaldi_gate.predict(work, "listen")
+    if mode == "news":
+        for part in ("exp/sat/graph_words", "data/lang_words"):
+            (work / part).symlink_to((source / part).resolve(strict=True))
+        kaldi_decode.decode(work, "sat", "words", "listen", sat=True)
+        return kaldi_news.predict(work, "listen")
+    scaled = mode == "scaled"
     if scaled and lang == "zh":
         return kaldi_scaled.predict(work, "listen", lang)
     if lang == "en":
@@ -125,22 +135,20 @@ def _heuristic(work, source, lang, wav):
 def transcribe(lang, wav, *, base=BASE, lm="lm3", lmwt=12, wip=0, mbr=False, temperature=1):
     """Decode WAV without creating a transcript or a decode directory in the trained recipe."""
     if lm not in _MODES.get(lang, ()):
-        raise ValueError(
-            "Use scaled, ensemble, hl, lm3 or direct for either language, books for English or words/dense for Mandarin"
-        )
+        raise ValueError(f"Unsupported language and recognizer combination {lang!r}, {lm!r}")
     if not all(map(math.isfinite, (lmwt, wip, temperature))) or lmwt <= 0 or temperature <= 0:
         raise ValueError("Expected positive finite lmwt and temperature, and finite wip")
     if not mbr and temperature != 1:
         raise ValueError("--temperature requires --mbr")
-    if lm in ("hl", "ensemble", "scaled") and (mbr or lmwt != 12 or wip != 0):
+    if lm in ("hl", "ensemble", "scaled", "gated", "news") and (mbr or lmwt != 12 or wip != 0):
         raise ValueError("Combined systems use fixed decoder settings")
     wav = Path(wav).resolve(strict=True)
     _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
-        if lm == "scaled":
+        if lm in ("scaled", "gated", "news"):
             source = Path(base) / kaldi_scaled.SYSTEM[lang] / lang
-            rows = _ensemble(work, source, lang, wav, scaled=True)
+            rows = _ensemble(work, source, lang, wav, mode=lm)
         elif lm == "ensemble":
             rows = _ensemble(work, Path(base) / lang, lang, wav)
         elif lm == "hl":

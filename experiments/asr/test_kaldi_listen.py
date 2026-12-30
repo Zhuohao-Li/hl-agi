@@ -222,3 +222,27 @@ def test_scaled_listen_stages_only_the_frozen_languages_inputs(tmp_path, monkeyp
     assert not (source / "data/listen").exists()
     with pytest.raises(ValueError, match="fixed"):
         demo.transcribe(lang, wav, base=tmp_path, lm="scaled", wip=1)
+
+
+@pytest.mark.parametrize("mode", ["gated", "news"])
+def test_mandarin_adaptation_routing_is_private(tmp_path, monkeypatch, mode):
+    source = tmp_path / "scale/zh"
+    _recipe(source, "direct")
+    (source / "exp/sat/graph_words").mkdir()
+    (source / "data/lang_words").mkdir()
+    calls = []
+    monkeypatch.setattr(demo.kaldi_recipe, "features", lambda *a: None)
+    monkeypatch.setattr(demo.kaldi_decode, "decode", lambda r, m, g, s, sat: calls.append(g))
+
+    def predict(root, split):
+        assert split == "listen"
+        assert not (root / "data/listen/text").exists()
+        assert (root / "exp/sat/graph_words").is_symlink() == (mode == "news")
+        return {demo._UTT: ["测", "试"]}
+
+    monkeypatch.setattr(demo.kaldi_news if mode == "news" else demo.kaldi_gate, "predict", predict)
+    path = _wav(tmp_path / "audio.wav")
+    assert demo.transcribe("zh", path, base=tmp_path, lm=mode) == "测试"
+    assert calls == (["direct", "words"] if mode == "news" else ["direct"])
+    with pytest.raises(ValueError):
+        demo.transcribe("en", path, base=tmp_path, lm=mode)
