@@ -1,7 +1,8 @@
 """Fit the optional compact English lattice correction on labeled development data.
 
 Run after kaldi_full.gated. Supply --input ROOT SPLIT DATA once per disjoint
-calibration split. DATA contains the text and id_map.tsv for scoring only.
+calibration split. DATA contains text and id_map.tsv. The command requires
+the complete practice set, either merged or in its original partitions.
 The first seventeen coefficients go in kaldi_calibration.WEIGHTS.
 """
 
@@ -102,20 +103,36 @@ def _system(paths, reference, lm, lex):
     return gram, rhs
 
 
-def _examples(inputs):
-    seen = set()
+def _examples(inputs, *, practice=False):
+    # Validate the whole identity/label union before touching any candidates.
+    # Keep this snapshot so the fit cannot reopen a different transcript.
+    batches, labels = [], {}
     for folder, split, directory in inputs:
         root = Path(folder).resolve()
         data = Path(directory)
-        enabled = kaldi_gate.by_utterance(root, split)
         refs = kaldi_score._keyed(data / "text")
         mapping = kaldi_score._keyed(data / "id_map.tsv")
-        if not refs or refs.keys() != mapping.keys() or enabled.keys() != refs.keys():
+        if not refs or refs.keys() != mapping.keys():
             raise ValueError("Mismatched calibration data")
-        for identity in mapping.values():
-            if len(identity) != 1 or identity[0] in seen:
+        for key, identity in mapping.items():
+            if len(identity) != 1 or identity[0] in labels or not refs[key]:
                 raise ValueError("Missing or repeated calibration identity")
-            seen.add(identity[0])
+            labels[identity[0]] = refs[key]
+        batches.append((root, split, refs))
+    if practice:
+        from . import kaldi_clean_dev
+
+        kaldi_clean_dev.check_labels("practice", labels)
+    for root, split, refs in batches:
+        enabled = kaldi_gate.by_utterance(root, split)
+        if enabled.keys() != refs.keys():
+            raise ValueError("Mismatched calibration data")
+        if practice:
+            speakers = kaldi_score._keyed(root / "data" / split / "utt2spk")
+            if speakers.keys() != refs.keys() or len({s for (s,) in speakers.values()}) != len(
+                refs
+            ):
+                raise ValueError("Expected independent calibration recordings")
         if not any(enabled.values()):
             continue
         lang = root / "data/lang_books"
@@ -132,10 +149,10 @@ def _examples(inputs):
                 yield _system(paths[key], target, lm, lex)
 
 
-def fit(inputs):
+def fit(inputs, *, practice=False):
     gram = np.zeros((18, 18))
     rhs = np.zeros(18)
-    for a, b in _examples(inputs):
+    for a, b in _examples(inputs, practice=practice):
         gram += a
         rhs += b
     if not np.any(gram):
@@ -153,7 +170,7 @@ def main(argv=None):
         "--input", nargs=3, action="append", required=True, metavar=("ROOT", "SPLIT", "DATA")
     )
     args = parser.parse_args(argv)
-    coeff = fit(args.input)
+    coeff = fit(args.input, practice=True)
     print("WEIGHTS =", coeff[:-1])
     print("Sequence risk coefficient (fit only)", coeff[-1])
 

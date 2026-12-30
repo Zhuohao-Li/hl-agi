@@ -1,6 +1,7 @@
 """Check compact English lattice scoring and routing on synthetic words only."""
 
 import gzip
+import hashlib
 import shutil
 import struct
 from pathlib import Path
@@ -222,3 +223,54 @@ def test_native_pipeline_without_labels_then_offline_fit(recipe, monkeypatch, sy
     assert len(weights) == 18 and np.isfinite(weights).all()
     with pytest.raises(ValueError, match="repeated"):
         fit.fit(inputs + inputs)
+
+
+def test_calibration_command_accepts_only_all_practice_labels(tmp_path, monkeypatch):
+    from experiments.asr import kaldi_clean_dev
+
+    digest = hashlib.sha256(b"one\ta\ntwo\tthe\n").hexdigest()
+    monkeypatch.setitem(kaldi_clean_dev.LABELS, "practice", digest)
+    args = []
+    for split, key, word in (("first", "two", "the"), ("second", "one", "a")):
+        data = tmp_path / "data" / split
+        data.mkdir(parents=True)
+        (data / "text").write_text(f"u {word}\n")
+        (data / "id_map.tsv").write_text(f"u {key}\n")
+        (data / "utt2spk").write_text("u spk\n")
+        args += ["--input", str(tmp_path), split, str(data)]
+    calls = []
+
+    def gate(root, split):
+        calls.append(split)
+        return {"u": False}
+
+    monkeypatch.setattr(fit.kaldi_gate, "by_utterance", gate)
+    with pytest.raises(ValueError, match="practice"):
+        fit.main(args[:4])
+    (data / "text").write_text("u the\n")
+    with pytest.raises(ValueError, match="practice"):
+        fit.main(args)
+    (data / "text").write_text("u a\n")
+    (data / "id_map.tsv").write_text("u other\n")
+    with pytest.raises(ValueError, match="practice"):
+        fit.main(args)
+    assert not calls
+    (data / "id_map.tsv").write_text("u one\n")
+    with pytest.raises(ValueError, match="No distinct"):
+        fit.main(args)
+    assert calls == ["first", "second"]
+
+
+def test_no_pooled_adaptation_for_calibration_command(tmp_path, monkeypatch):
+    from experiments.asr import kaldi_clean_dev
+
+    data = tmp_path / "data" / "merged"
+    data.mkdir(parents=True)
+    (data / "text").write_text("u a\nv the\n")
+    (data / "id_map.tsv").write_text("u one\nv two\n")
+    (data / "utt2spk").write_text("u spk\nv spk\n")
+    digest = hashlib.sha256(b"one\ta\ntwo\tthe\n").hexdigest()
+    monkeypatch.setitem(kaldi_clean_dev.LABELS, "practice", digest)
+    monkeypatch.setattr(fit.kaldi_gate, "by_utterance", lambda *_: {"u": False, "v": False})
+    with pytest.raises(ValueError, match="independent"):
+        fit.main(["--input", str(tmp_path), "merged", str(data)])
