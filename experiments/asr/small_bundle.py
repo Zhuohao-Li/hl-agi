@@ -115,6 +115,36 @@ def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False):
     (graph / "syntax.bin").write_bytes(table)
 
 
+def _precision(language, step, si_step, bits):
+    """Validate all quantizers before opening training assets."""
+    if step is None:
+        if si_step is not None or bits is not None:
+            raise ValueError(f"SI and mixture weight options require --{language}-step")
+        return None
+    if type(step) is not int or not 1 <= step <= 250:
+        raise ValueError(f"Expected an integer {language} quantization step in [1, 250]")
+    if si_step is not None and (type(si_step) is not int or not 1 <= si_step <= 500):
+        raise ValueError("Expected an integer SI step in [1, 500]")
+    if bits is not None and (type(bits) is not int or bits not in (15, 16)):
+        raise ValueError("Expected a 15- or 16-bit probability grid")
+    return step, si_step or 2 * step, bits
+
+
+def _acoustic(name, sat, fit, precision):
+    if fit is not None:
+        from . import small_mmi
+
+        if precision is None:
+            return small_mmi.packed(fit, sat, lang=name)
+        # Verify the unmodified export, then quantize its original floats once.
+        small_mmi.packed(fit, sat, lang=name, raw_base=BASE)
+        sat = fit / "export/exp/sat"
+    if precision is None:
+        return small_acoustic.pack(sat)
+    step, si_step, bits = precision
+    return small_acoustic.pack_relative(sat, step, si_step, weight_bits=bits)
+
+
 def build(
     output,
     english_bytes,
@@ -131,6 +161,9 @@ def build(
     english_step=None,
     english_si_step=None,
     english_weight_bits=None,
+    mandarin_step=None,
+    mandarin_si_step=None,
+    mandarin_weight_bits=None,
     english_curvature=False,
     calibration=None,
     english_syntax=False,
@@ -166,19 +199,10 @@ def build(
         calibration not in ("single", "fast") or lexicon is None or not adapted
     ):
         raise ValueError("English calibration requires an expanded lexicon and speaker bases")
-    if english_step is not None and (type(english_step) is not int or not 1 <= english_step <= 250):
-        raise ValueError("Expected an integer English quantization step in [1, 250]")
-    if english_si_step is not None or english_weight_bits is not None:
-        if english_step is None:
-            raise ValueError("SI and mixture weight options require --english-step")
-        if english_si_step is not None and (
-            type(english_si_step) is not int or not 1 <= english_si_step <= 500
-        ):
-            raise ValueError("Expected an integer SI step in [1, 500]")
-        if english_weight_bits is not None and (
-            type(english_weight_bits) is not int or english_weight_bits not in (15, 16)
-        ):
-            raise ValueError("Expected a 15- or 16-bit probability grid")
+    settings = {
+        "en": _precision("english", english_step, english_si_step, english_weight_bits),
+        "zh": _precision("mandarin", mandarin_step, mandarin_si_step, mandarin_weight_bits),
+    }
     if output.suffix != ".pyz" or output.is_symlink():
         raise ValueError("Choose a regular .pyz output")
     if word_pairs or english_syntax:
@@ -193,25 +217,8 @@ def build(
         fits = {"en": mmi, "zh": mmi_zh}
         for name in small_run.ROOTS:
             sat, _ = _sat_paths(name, clean460)
-            if name == "en" and english_step:
-                if mmi is not None:
-                    from . import small_mmi
-
-                    # Quantize the original floats only after validating the unmodified export.
-                    small_mmi.packed(mmi, sat, lang="en", raw_base=BASE)
-                    sat = mmi / "export/exp/sat"
-                data = small_acoustic.pack_relative(
-                    sat,
-                    english_step,
-                    english_si_step or 2 * english_step,
-                    weight_bits=english_weight_bits,
-                )
-            elif fits.get(name) is not None:
-                from . import small_mmi
-
-                data = small_mmi.packed(fits[name], sat, lang=name)
-            else:
-                data = small_acoustic.pack(sat)
+            precision = settings["en" if name == "en" else "zh"]
+            data = _acoustic(name, sat, fits.get(name), precision)
             (assets / "acoustic" / f"{name}.sat").write_bytes(data)
             if adapted:
                 _pack_speaker(assets, name, clean460=clean460, english_curvature=english_curvature)
@@ -302,17 +309,21 @@ if __name__ == "__main__":
         action="store_true",
         help="Use class trigrams from the chosen English training split",
     )
-    parser.add_argument(
-        "--english-step",
-        type=int,
-        help="English GMM precision in thousandths of a standard deviation",
-    )
-    parser.add_argument(
-        "--english-si-step", type=int, help="Override the alignment model's doubled step"
-    )
-    parser.add_argument(
-        "--english-weight-bits", type=int, choices=(15, 16), help="Round common mixture weights"
-    )
+    for language in ("english", "mandarin"):
+        parser.add_argument(
+            f"--{language}-step",
+            type=int,
+            help="GMM precision in thousandths of a standard deviation, for all fits of this language",
+        )
+        parser.add_argument(
+            f"--{language}-si-step", type=int, help="Override the alignment model's doubled step"
+        )
+        parser.add_argument(
+            f"--{language}-weight-bits",
+            type=int,
+            choices=(15, 16),
+            help="Round common mixture weights",
+        )
     parser.add_argument(
         "--english-entropy", action="store_true", help="Encode conditional word ranks and costs"
     )
@@ -355,6 +366,9 @@ if __name__ == "__main__":
         english_step=args.english_step,
         english_si_step=args.english_si_step,
         english_weight_bits=args.english_weight_bits,
+        mandarin_step=args.mandarin_step,
+        mandarin_si_step=args.mandarin_si_step,
+        mandarin_weight_bits=args.mandarin_weight_bits,
         english_curvature=args.english_curvature,
         calibration=args.calibrate_en,
         english_syntax=args.english_syntax,

@@ -447,3 +447,48 @@ def test_compact_app_only_includes_context_decoder():
     assert "small_extended" in small_bundle.MODULES
     assert "small_extended_build" not in small_bundle.MODULES
     assert not any(name.endswith("_fit") for name in small_bundle.MODULES)
+
+
+def test_mandarin_grid_uses_original_tree_and_verified_context_export(tmp_path, monkeypatch):
+    from experiments.asr import small_en, small_graph, small_mmi, small_zh
+
+    monkeypatch.setattr(small_bundle, "BASE", tmp_path)
+    monkeypatch.setattr(
+        small_bundle.small_recipes, "pack", lambda src, dest: dest.mkdir(parents=True)
+    )
+    for module in (small_en, small_zh, small_graph):
+        monkeypatch.setattr(module, "pack", lambda *a, **kw: None)
+    monkeypatch.setattr(small_bundle.small_acoustic, "pack", lambda sat: b"original")
+    fit = tmp_path / "mmi"
+    reads = []
+
+    def validate(work, sat, *, lang, raw_base):
+        assert sat == tmp_path / "context/zh/exp/sat"
+        reads.append((lang, work, raw_base))
+
+    def relative(sat, step, si_step, *, weight_bits):
+        assert (step, si_step, weight_bits) == (24, 40, 15)
+        return sat.relative_to(tmp_path).as_posix().encode()
+
+    monkeypatch.setattr(small_mmi, "packed", validate)
+    monkeypatch.setattr(small_bundle.small_acoustic, "pack_relative", relative)
+    app = tmp_path / "model.pyz"
+    small_bundle.build(
+        app,
+        100,
+        adapted=False,
+        mmi_zh=fit,
+        mandarin_step=24,
+        mandarin_si_step=40,
+        mandarin_weight_bits=15,
+    )
+    assert reads == [("zh", fit, tmp_path)]
+    with ZipFile(app) as archive:
+        assert archive.read("acoustic/en.sat") == b"original"
+        assert archive.read("acoustic/zh.sat") == b"mmi/export/exp/sat"
+        assert archive.read("acoustic/tree.sat") == b"tree/zh/exp/sat"
+
+    with pytest.raises(ValueError, match="require --mandarin-step"):
+        small_bundle.build(app, 100, english_step=24, mandarin_si_step=40)
+    with pytest.raises(ValueError, match="mandarin quantization step"):
+        small_bundle.build(app, 100, mandarin_step=True)
