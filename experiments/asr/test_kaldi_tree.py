@@ -67,8 +67,7 @@ def test_refuse_incomplete_alignment_or_aliased_destination(source):
         tree.workspace(base, "en")
 
 
-def test_training_pipeline_with_stubbed_kaldi(source):
-    root = tree.workspace(source.parents[1], "en")
+def stub_kaldi(root):
     (root / "steps").mkdir()
     for name in ("train_lda_mllt", "align_fmllr", "train_sat"):
         script = root / "steps" / f"{name}.sh"
@@ -82,6 +81,11 @@ done
 """
         )
         script.chmod(0o755)
+
+
+def test_training_pipeline_with_stubbed_kaldi(source):
+    root = tree.workspace(source.parents[1], "en")
+    stub_kaldi(root)
     tree.train(root, nj=1)
     tree.train(root, nj=2)
     lda, align, sat = (root / "calls").read_text().splitlines()
@@ -94,6 +98,60 @@ done
     assert (root / "exp/sat/.complete").read_bytes() == (source / "train.sha256").read_bytes()
     with pytest.raises(subprocess.CalledProcessError):
         tree.train(root, sat=(3500, 50000))
+
+
+def test_sat_only_from_corpus(source, monkeypatch):
+    base = source.parents[1]
+    corpus = base / "corpus/zh"
+    corpus.parent.mkdir()
+    source.rename(corpus)
+    for name in ("lang_words", "lang_dense"):
+        (corpus / "data" / name).symlink_to(corpus / "data/lang")
+    for name in ("feats.scp", "cmvn.scp"):
+        (corpus / "data/train" / name).write_text(f"A {corpus}/raw.ark:1\n")
+    (corpus / "data/train/utt2dur").write_text("A 540000\n")
+    for name in ("final.mat", "splice_opts", "trans.2", "trans.3"):
+        (corpus / "exp/ali" / name).write_bytes(b"input")
+    args = [
+        "kaldi_tree",
+        "zh",
+        "prepare",
+        "--source",
+        "corpus",
+        "--name",
+        "context",
+        "--sat-only",
+        "--nj",
+        "2",
+    ]
+    monkeypatch.setattr(sys, "argv", [*args, "--base", str(base)])
+    tree.main()
+    root = base / "context/zh"
+    assert (root / "exp/ali/trans.3").read_bytes() == b"input"
+    assert not (root / "exp/ali/fsts.1.gz").exists()
+    stub_kaldi(root)
+    sys.argv[2] = "train"
+    tree.main()
+    (call,) = (root / "calls").read_text().splitlines()
+    assert "train_sat.sh" in call and "--train-tree true" in call
+    assert "--num-iters 17 --max-iter-inc 11 --realign-iters 6 13 --fmllr-iters 3 8 12" in call
+    assert "4200 65000 data/train data/lang exp/ali" in call
+    with pytest.raises(ValueError, match="mode"):
+        tree.workspace(base, "zh", "corpus", "context")
+    with pytest.raises(ValueError, match="--lda"):
+        tree.train(root, lda=(100, 200))
+
+
+def test_sat_only_requires_all_transforms_and_separate_workspace(source):
+    base = source.parents[1]
+    tree.workspace(base, "en")
+    with pytest.raises(ValueError, match="mode"):
+        tree.workspace(base, "en", sat_only=True)
+    for name in ("final.mat", "splice_opts", "trans.2"):
+        (source / "exp/ali" / name).write_bytes(b"input")
+    with pytest.raises(FileNotFoundError, match="trans.3"):
+        tree.workspace(base, "en", name="context", sat_only=True)
+    assert not (base / "context/en").exists()
 
 
 def test_graph_order_and_protection(tmp_path, monkeypatch):

@@ -16,7 +16,10 @@ from .kaldi_setup import BASE
 
 def acoustic_root(base, lang, system):
     """Resolve a direct graph without silently falling back to the pilot model."""
-    options = {"en": ("scale", "tree", "wide", "deep"), "zh": ("scale", "tree", "wide", "corpus")}
+    options = {
+        "en": ("scale", "tree", "wide", "deep"),
+        "zh": ("scale", "tree", "wide", "corpus", "context"),
+    }
     if system not in options.get(lang, ()):
         raise ValueError("Unsupported acoustic model for this language")
     if system == "deep":

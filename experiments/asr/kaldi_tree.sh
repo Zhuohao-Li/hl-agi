@@ -2,7 +2,7 @@
 # Called by kaldi_tree.py in an isolated training workspace.
 set -eo pipefail
 source ./path.sh
-[[ $# == 5 ]] || { echo 'Expected concurrency, LDA leaves/mixtures, SAT leaves/mixtures' >&2; exit 2; }
+[[ ( $# == 3 && -f .sat-only ) || ( $# == 5 && ! -f .sat-only ) ]] || exit 2
 nj=$(cat exp/ali/num_jobs)
 for number in "$@" "$nj"; do
     [[ $number =~ ^[1-9][0-9]*$ ]] || exit 2
@@ -42,15 +42,22 @@ stage() {
 }
 
 if [[ -f exp/budgets ]]; then
-    [[ $(cat exp/budgets) == "$2 $3 $4 $5" ]] || {
+    [[ $(cat exp/budgets) == "${*:2}" ]] || {
         echo "Different tree budgets. Use a fresh --name." >&2; exit 2;
     }
 else
-    echo "$2 $3 $4 $5" > exp/budgets
+    echo "${*:2}" > exp/budgets
 fi
 
-# Re-estimate both trees with a central phone and its left/right context.
 context="--context-width=3 --central-position=1"
+if [[ -f .sat-only ]]; then
+    test -s exp/ali/final.mat && test -s exp/ali/splice_opts || exit 2
+    for ((j=1; j<=nj; j++)); do test -s "exp/ali/trans.$j"; done
+    stage exp/sat steps/train_sat.sh --cmd "$cmd" --train-tree true --context-opts "$context" \
+        --num-iters 17 --max-iter-inc 11 --realign-iters '6 13' --fmllr-iters '3 8 12' \
+        "$2" "$3" data/train data/lang exp/ali
+    exit 0
+fi
 stage exp/tri2 steps/train_lda_mllt.sh --cmd "$cmd" --train-tree true --context-opts "$context" \
     --num-iters 24 --max-iter-inc 16 --realign-iters '7 14 20' \
     --splice-opts '--left-context=3 --right-context=3' "$2" "$3" data/train data/lang exp/ali

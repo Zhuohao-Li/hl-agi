@@ -2,6 +2,7 @@
 
     python -m experiments.asr.kaldi_tree en train --nj 2
     python -m experiments.asr.kaldi_tree en graph
+    python -m experiments.asr.kaldi_tree zh all --source corpus --name context --sat-only --nj 9
 
 The source MFCC/CMVN archives must remain in place. Everything that Kaldi
 updates, including the graph compiler's language caches, is local to this run.
@@ -36,8 +37,8 @@ def sizes(hours):
     return (3500, 45000), (4200, 65000)
 
 
-def _snapshot(source, dest, lang):
-    """Keep shard numbering, discard all old transforms, graphs and split caches."""
+def _snapshot(source, dest, lang, sat_only):
+    """Keep shard numbering and optionally the source LDA and fMLLR transforms."""
     train = dest / "data/train"
     train.mkdir(parents=True)
     for name in ("text", "utt2spk", "spk2utt", "wav.scp", "feats.scp", "cmvn.scp", "utt2dur"):
@@ -54,6 +55,10 @@ def _snapshot(source, dest, lang):
     if jobs < 1:
         raise ValueError("Missing alignment jobs")
     shards = [f"ali.{j}.gz" for j in range(1, jobs + 1)]
+    if sat_only:
+        shards.extend(("final.mat", "splice_opts"))
+        shards.extend(f"trans.{j}" for j in range(1, jobs + 1))
+        (dest / ".sat-only").touch()
     for item in ("num_jobs", "final.mdl", "phones.txt", "cmvn_opts", *shards):
         file = source / "exp/ali" / item
         if not file.stat().st_size:
@@ -71,7 +76,7 @@ def _snapshot(source, dest, lang):
             raise ValueError(f"Incompatible phone IDs in {name}")
 
 
-def workspace(base, lang, source="scale", name="tree"):
+def workspace(base, lang, source="scale", name="tree", sat_only=False):
     if (
         lang not in GRAPHS
         or source == name
@@ -87,13 +92,15 @@ def workspace(base, lang, source="scale", name="tree"):
     if not re.fullmatch(r"[0-9a-f]{64}\n?", stamp):
         raise ValueError("Invalid training manifest")
     if root.exists():
+        if (root / ".sat-only").is_file() != sat_only:
+            raise ValueError("Different training mode. Use a fresh --name")
         if (root / "train.sha256").read_text() != stamp or (root / "source").read_text() != source:
             raise ValueError("Training set changed. Use a fresh --name")
     else:
         root.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=root.parent) as tmp:
             dest = Path(tmp)
-            _snapshot(original, dest, lang)
+            _snapshot(original, dest, lang, sat_only)
             (dest / "train.sha256").write_text(stamp)
             (dest / "source").write_text(source)
             dest.rename(root)
@@ -106,12 +113,16 @@ def train(root, nj=2, lda=None, sat=None):
     with (root / "data/train/utt2dur").open() as durations:
         hours = math.fsum(float(row.split()[1]) for row in durations) / 3600
     default_lda, default_sat = sizes(hours)
-    lda, sat = lda or default_lda, sat or default_sat
-    if nj < 1 or any(not 0 < leaves <= gauss for leaves, gauss in (lda, sat)):
+    reuse = (root / ".sat-only").is_file()
+    if reuse and lda is not None:
+        raise ValueError("--lda cannot be used with --sat-only")
+    budgets = [sat or default_sat] if reuse else [lda or default_lda, sat or default_sat]
+    if nj < 1 or any(not 0 < leaves <= gauss for leaves, gauss in budgets):
         raise ValueError("Expected positive jobs and at least one Gaussian per tree leaf")
-    print(f"{hours:.2f} hours, LDA {lda}, SAT {sat}, up to {nj} parallel jobs", flush=True)
+    lda_label = "reused" if reuse else budgets[0]
+    print(f"{hours:.2f} hours, LDA {lda_label}, SAT {budgets[-1]}, up to {nj} jobs", flush=True)
     script = Path(__file__).resolve().with_suffix(".sh")
-    kaldi_recipe.run(root, "bash", script, *map(str, (nj, *lda, *sat)))
+    kaldi_recipe.run(root, "bash", script, str(nj), *(str(n) for pair in budgets for n in pair))
 
 
 def graph(root, lang, graphs=None):
@@ -137,6 +148,7 @@ def main():
     p.add_argument("--base", type=Path, default=kaldi_setup.BASE)
     p.add_argument("--source", default="scale")
     p.add_argument("--name", default="tree")
+    p.add_argument("--sat-only", action="store_true", help="Reuse source LDA and fMLLR transforms")
     p.add_argument("--nj", type=int, default=2, help="Maximum simultaneous Kaldi jobs")
     for option in ("--lda", "--sat"):
         p.add_argument(option, type=int, nargs=2, metavar=("LEAVES", "GAUSSIANS"))
@@ -148,7 +160,7 @@ def main():
     training_lock = ".tree.lock" if args.lang == "en" else ".tree-zh.lock"
     with (base / training_lock).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        root = workspace(base, args.lang, args.source, args.name)
+        root = workspace(base, args.lang, args.source, args.name, args.sat_only)
         if args.stage in ("train", "all"):
             train(root, args.nj, args.lda, args.sat)
         if args.stage in ("graph", "all"):
