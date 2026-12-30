@@ -65,3 +65,44 @@ done
 ```
 
 上述 WAV 演示只需本机模型和单条 16 kHz、单声道 PCM16 音频。两种语言共用的选择规则文件为 517 字节。推理还依赖解码代码、Python 和 Kaldi。按[相同口径](kaldi_size.py)统计的主要文件从 885.32 MiB 减至 747.19 MiB，普通话 319,218,403 字节，英文 464,263,778 字节。仅统计模型、图和重排所需文件，排除程序、运行时、训练数据、特征和实验缓存。
+
+
+## 同一套模型的后续试验
+
+[逐项记录](kaldi-scale-trials.csv)包含中英文各两种开发分区和四种训练方式。`seed` 为原始模型，`speed` 加入 0.9 倍和 1.1 倍变速，`scale` 增加真实录音，`mmi` 在扩容模型上追加四轮提升式最大互信息估计。每行记录参考数和编辑次数。英文 `full_0.5_0` 表示主路权重 0.5、插词代价 0，普通话 `gate` 根据实际说话人变换选择解码结果。
+
+| 普通话 validation 上的错字数，共 553 字 | 原始 | 变速 | 真实扩容 | 扩容加 bMMI |
+| --- | ---: | ---: | ---: | ---: |
+| 只用第一轮的对齐模型 | 114 | 111 | 103 | 103 |
+| 只用适配后的最终模型 | 118 | 124 | 114 | 115 |
+| 按实际变换选择 | 107 | 106 | 102 | 102 |
+
+第一遍和第二遍的声学模型、搜索宽度均不同。短句缺少用于估计变换的有效语音帧时，Kaldi 可能给出单位变换。[选择规则](kaldi_gate.py)检查实际矩阵，单位变换使用第一遍候选，其他情况保留最终候选。它不需要发音时长阈值、说话人标签之外的信息或转写。共 36 句中，扩容模型有 31 句走第一遍。这里的数字属于开发实验，`--lm scaled` 仍对应第一轮已冻结的规则。
+
+变速实验的准备和 bMMI 训练使用各自的目录。bMMI 脚本从已完成的 `scale` 目录执行，保留 SAT 的对齐和适配模型，只替换最终声学打分。
+
+```sh
+.venv/bin/python -m experiments.asr.kaldi_speed zh --nj 9
+.venv/bin/python -m experiments.asr.kaldi_speed en --nj 9
+(cd .cache/kaldi/scale/en && bash ../../../../experiments/asr/kaldi_mmi.sh 7)
+(cd .cache/kaldi/scale/zh && bash ../../../../experiments/asr/kaldi_mmi.sh 4)
+for lang in en zh; do
+  .venv/bin/python -m experiments.asr.kaldi_scale_decode "$lang" mmi dev validation
+done
+for split in dev validation; do
+  .venv/bin/python -m experiments.asr.kaldi_full --root .cache/kaldi/mmi/en --split "$split"
+  .venv/bin/python -m experiments.asr.kaldi_trials en mmi "$split" --full
+  .venv/bin/python -m experiments.asr.kaldi_trials zh mmi "$split"
+done
+```
+
+## 让先前的录音帮助下一句
+
+[短会话接口](kaldi_causal.py)按时间顺序接收同一说话人的最多两段已完成录音。每个请求重算前缀上的倒谱均值和两轮说话人变换，不读取转写，不自动保存说话人历史。每句需要完整的 WAV，不提供句内实时字幕。
+
+```sh
+.venv/bin/python -m experiments.asr.kaldi_causal zh current.wav --history older.wav recent.wav
+.venv/bin/python -m experiments.asr.kaldi_causal_eval dev
+```
+
+[对照程序](kaldi_causal_eval.py)只用扩容后的 SAT 和 direct 图，保持解码参数一致。每种语言的内部开发集只有一位说话人，按原始录音编号排序，每三句清空历史，四组首句都必须逐词一致。普通话从 125/188 降至 110/188，英文从 118/501 降至 113/501。这里模拟的是按句到达的适配，不能与使用完整批次统计的开发分数直接比较。
