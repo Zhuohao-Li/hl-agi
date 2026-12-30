@@ -86,6 +86,10 @@ def listen(app, work, lang, wavs, *, same_speaker=False):
         raise ValueError("Wrong package or language in this workspace")
     lm, system = ("compact", "deep") if lang == "en" else ("blend", "context")
     if same_speaker:
+        # Pooling sufficient speech supports the main model's full transform.
+        # Keep the auxiliary model for short, independently adapted utterances.
+        if lang == "zh" and len(wavs) > 1:
+            lm = "charlm"
         with kaldi_listen.diagnostics():
             texts = kaldi_listen.transcribe_batch(
                 lang, wavs, base=work / "kaldi", system=system, lm=lm

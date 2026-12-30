@@ -50,14 +50,14 @@ def test_one_explicit_speaker_per_batch(tmp_path, monkeypatch, capfd, lang):
 
     monkeypatch.setattr(kaldi_listen.kaldi_recipe, "features", features)
     monkeypatch.setattr(kaldi_listen.kaldi_decode, "decode", decode)
-    monkeypatch.setattr(kaldi_listen.kaldi_charlm, "blend", predict)
+    monkeypatch.setattr(kaldi_listen.kaldi_charlm, "predict", predict)
     monkeypatch.setattr(kaldi_listen.kaldi_full, "gated", predict)
     argv = [app, "listen", lang, *wavs, "--work", workspace, "--same-speaker"]
     monkeypatch.setattr(sys, "argv", list(map(str, argv)))
     small_run.main()
     assert capfd.readouterr().out == ("one two\n\n" if lang == "en" else "语音\n\n")
     assert computed == decoded[:1]
-    assert len(decoded) == len(small_run.LANGUAGES[lang])
+    assert len(decoded) == 1
     assert all(not root.exists() for root in decoded)
 
 

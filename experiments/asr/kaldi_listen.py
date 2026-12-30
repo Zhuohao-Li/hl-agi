@@ -230,8 +230,8 @@ def transcribe_batch(
     if isinstance(wavs, (str, Path)):
         raise TypeError("Expected a sequence of WAVs from one speaker")
     recordings = {_KEY.format(i): Path(wav).resolve(strict=True) for i, wav in enumerate(wavs, 1)}
-    if not recordings or (len(recordings) > 1 and lm not in ("compact", "blend")):
-        raise ValueError("Expected one WAV or a same-speaker batch for compact or blend")
+    if not recordings or (len(recordings) > 1 and lm not in ("compact", "blend", "charlm")):
+        raise ValueError("Expected one WAV or a same-speaker batch for compact, blend or charlm")
     for wav in recordings.values():
         _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
