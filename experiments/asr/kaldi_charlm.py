@@ -114,12 +114,14 @@ def _levels(tables, vocab):
     yield prev, p, None
 
 
-def _write(stream, tables, vocab):
+def _write(stream, tables, vocab, *, levels=None):
     base = len(vocab)
     stream.write("\\data\\\n")
     for n, (keys, _) in enumerate(tables, 1):
         stream.write(f"ngram {n}={len(keys)}\n")
-    for n, (keys, p, backoff) in enumerate(_levels(tables, vocab), 1):
+    if levels is None:
+        levels = _levels(tables, vocab)
+    for n, (keys, p, backoff) in enumerate(levels, 1):
         stream.write(f"\n\\{n}-grams:\n")
         last = -1
         if backoff is not None:
@@ -144,7 +146,7 @@ def _digest(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def _config(root, *, news_stride=1):
+def _config(root, *, news_stride=1, sparse=False):
     if type(news_stride) is not int or news_stride < 0:
         raise ValueError("Invalid Mandarin news stride")
     config = {
@@ -154,6 +156,10 @@ def _config(root, *, news_stride=1):
         "aishell": mandarin_text.SHA256,
         "news": {str(y): digest for y, digest in kaldi_news.SOURCES.items()} if news_stride else {},
     }
+    if sparse:
+        if news_stride != 1:
+            raise ValueError("Sparse Mandarin model requires complete training data")
+        config["sparse"] = "ZWP1"
     if news_stride != 1:
         config["news_stride"] = news_stride
     return config
@@ -164,8 +170,9 @@ def _checked(root, cache, *, require_full=False):
     model = Path(cache).resolve() / "G.carpa"
     meta = json.loads(model.with_name("manifest.json").read_text())
     stride = 1 if require_full else meta["config"].get("news_stride", 1)
+    sparse = not require_full and meta["config"].get("sparse") == "ZWP1"
     if (
-        meta["config"] != _config(root, news_stride=stride)
+        meta["config"] != _config(root, news_stride=stride, sparse=sparse)
         or len(meta["ngrams"]) != ORDER
         or meta["sha256"] != _digest(model)
         or meta["projection"] != _digest(model.with_name("old.fst"))

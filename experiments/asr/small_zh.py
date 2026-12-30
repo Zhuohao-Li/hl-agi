@@ -19,6 +19,7 @@ from . import kaldi_charlm as lm
 from . import kaldi_news
 
 NAME = "suffix.kn"
+PRIOR = "prior.xz"
 STRIDE = "news.stride"
 MAGIC = b"KN4\x01"
 
@@ -111,8 +112,9 @@ def pack(root, output, budget=15_000_000, *, news_stride=1):
     if size > budget:
         raise ValueError(f"Mandarin language model needs {size} bytes")
     output.mkdir(parents=True, exist_ok=True)
-    if (output / STRIDE).exists():
-        raise FileExistsError(output / STRIDE)
+    for name in (STRIDE, PRIOR):
+        if (output / name).exists():
+            raise FileExistsError(output / name)
     if marker:
         (output / STRIDE).write_bytes(marker)
     (output / NAME).write_bytes(data)
@@ -131,10 +133,19 @@ def unpack(source, root, bin_dir):
     if cache.exists():
         raise FileExistsError(cache)
     tables = _decode(data[len(header) :], vocab)
+    prior = Path(source) / PRIOR
+    levels = None
+    sparse = not tables[-1][1].any()
+    if sparse != prior.is_file():
+        raise ValueError("Missing or unexpected sparse Mandarin prior")
+    if sparse:
+        from . import small_zh_prior
+
+        levels = small_zh_prior.levels(tables, vocab, data, prior.read_bytes())
     marker = Path(source) / STRIDE
     stride = int(marker.read_text()) if marker.exists() else 1
     meta = {
-        "config": lm._config(root, news_stride=stride),
+        "config": lm._config(root, news_stride=stride, sparse=sparse),
         "ngrams": [len(keys) for keys, _ in tables],
     }
     cache.parent.mkdir(parents=True, exist_ok=True)
@@ -142,7 +153,7 @@ def unpack(source, root, bin_dir):
         path = Path(tmp)
         arpa = path / "G.arpa"
         with arpa.open("w", encoding="ascii") as stream:
-            lm._write(stream, tables, vocab)
+            lm._write(stream, tables, vocab, levels=levels)
         del tables
         model, old = path / "G.carpa", path / "old.fst"
         subprocess.run(

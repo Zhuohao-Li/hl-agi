@@ -35,6 +35,7 @@ MODULES = (
     "small_sat_storage",
     "small_storage",
     "small_zh",
+    "small_zh_prior",
 )
 
 
@@ -227,6 +228,7 @@ def build(
     max_bytes=None,
     single_zh=False,
     news_stride=1,
+    sparse_zh=False,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -238,6 +240,8 @@ def build(
         raise ValueError("--refine-zh requires speaker bases")
     if type(news_stride) is not int or news_stride < 0:
         raise ValueError("--news-stride requires a nonnegative integer")
+    if sparse_zh and news_stride != 1:
+        raise ValueError("--sparse-zh uses full training text, omit --news-stride")
     if english_curvature and not adapted:
         raise ValueError("--english-curvature requires speaker bases")
     if english_grammar == "shared":
@@ -349,6 +353,10 @@ def build(
                             budget=context_bytes,
                             lexicon=lexicon,
                         )
+            elif sparse_zh:
+                from . import small_zh_prior_fit
+
+                small_zh_prior_fit.pack(root, assets / "zh_lm")
             else:
                 codec.pack(root, assets / "zh_lm", budget=15_000_000, news_stride=news_stride)
         app = Path(tmp) / "model.pyz"
@@ -478,6 +486,9 @@ if __name__ == "__main__":
         "--single-zh", action="store_true", help="Decode Mandarin using only the primary model"
     )
     parser.add_argument(
+        "--sparse-zh", action="store_true", help="Use compact information-weighted transitions"
+    )
+    parser.add_argument(
         "--news-stride",
         type=int,
         default=1,
@@ -490,6 +501,7 @@ if __name__ == "__main__":
         max_bytes=args.max_bytes,
         single_zh=args.single_zh,
         news_stride=args.news_stride,
+        sparse_zh=args.sparse_zh,
         adapted=not args.no_basis,
         lexicon=args.lexicon,
         mmi=args.mmi,
