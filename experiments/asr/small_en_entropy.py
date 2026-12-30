@@ -263,14 +263,14 @@ def _unpack(context, src, final, decode=_decode):
     return rank.astype("u2"), -cost.astype("f4") / context.q, count, (-bo).astype("f4") / 4
 
 
-def encode_body(levels, ranked, q=4, *, compact=False):
+def encode_body(levels, ranked, q=4, *, compact=False, lanes=512):
     """Store three levels after the legacy unigram header and rank permutation."""
     context = _Context(levels[0], ranked, q)
     if len(levels) != 4 or not 1 <= q <= 8:
         raise ValueError("Expected three higher-order English levels")
     # A small package spends more bytes on independent coder states than on some streams.
     # The high bit of the quantizer selects a smaller lane count without changing scores.
-    encode = partial(_encode, block=512) if compact else _encode
+    encode = partial(_encode, block=lanes) if compact else _encode
     body = bytearray([q | (128 if compact else 0)])
     for k, level in enumerate(levels[1:], 2):
         packed = _pack(context, level, k == 4, encode)
@@ -278,10 +278,10 @@ def encode_body(levels, ranked, q=4, *, compact=False):
     return bytes(body)
 
 
-def decode_body(f, unigrams, ranked):
+def decode_body(f, unigrams, ranked, *, lanes=512):
     """Restore the levels needed for Kaldi's breadth-first state layout."""
     q = struct.unpack("<B", f.read(1))[0]
-    decode = partial(_decode, block=512) if q & 128 else _decode
+    decode = partial(_decode, block=lanes) if q & 128 else _decode
     q &= 127
     if not 1 <= q <= 8:
         raise ValueError("Invalid English quantization")

@@ -126,10 +126,29 @@ def _visit_adjustment(states, address, bow, freq, weight):
     return np.where(n > 0, weight * (proxy - freq), 0)
 
 
+def _implicit_rank(info, words, scores):
+    # Stable ties use the original word ID. BOS inherits the EOS frequency.
+    bos, eos = _INFO.unpack(info)[1:4:2]
+    if (words == bos).sum() != 1 or (words == eos).sum() != 1 or bos == eos:
+        raise ValueError("Missing or ambiguous English sentence boundary")
+    key = scores.copy()
+    key[words == bos] = scores[words == eos]
+    return words[np.argsort(-key, kind="stable")]
+
+
 def _encode_lm(
-    info, states, address, limit, *, coverage=False, entropy=False, predictive=False, half_nat=False
+    info,
+    states,
+    address,
+    limit,
+    *,
+    coverage=False,
+    entropy=False,
+    predictive=False,
+    half_nat=False,
+    implicit=False,
 ):
-    predictive = predictive or half_nat
+    predictive = predictive or half_nat or implicit
     coverage = coverage or predictive
     entropy = entropy or predictive
     # Unigrams and backoffs retain the legacy quarter-log step.
@@ -168,10 +187,13 @@ def _encode_lm(
                 pi /= pi.sum()
             del transition
             freq = np.log(pi.clip(min=1e-12)).astype("f4")
-            ranked = words[np.argsort(-freq, kind="stable")]
+            if implicit:
+                ranked = _implicit_rank(info, words, levels[0][1])
+            else:
+                ranked = words[np.argsort(-freq, kind="stable")]
+                blob += ranked.astype("<u2").tobytes()
             rank = np.zeros(len(uni), "u2")
             rank[ranked] = np.arange(len(words))
-            blob += ranked.astype("<u2").tobytes()
 
         # Test the actual shorter phrase that would replace each entry.
         bow = np.where(address >= 0, states[address + 1], 0).view("f4")
@@ -270,7 +292,13 @@ def _encode_lm(
         del indexes, shorter, suffix
         # Short streams otherwise spend a disproportionate number of bytes
         # initializing independent entropy states for each field.
-        blob += small_en_entropy.encode_body(levels, ranked, q=q, compact=limit < 3_000_000)
+        blob += small_en_entropy.encode_body(
+            levels,
+            ranked,
+            q=q,
+            compact=implicit or limit < 3_000_000,
+            lanes=128 if implicit else 512,
+        )
     return blob
 
 
@@ -283,6 +311,7 @@ def pack(
     entropy=False,
     predictive=False,
     half_nat=False,
+    implicit=False,
 ):
     """Optionally account for the number of followers when selecting phrases."""
     folder = Path(root) / "data/lang_fourgram"
@@ -296,8 +325,8 @@ def pack(
         # The 34 MB setting keeps exactly the same phrase capacity as 46.6 MB in EN4B.
         version = b"EN4D"
         limit = budget * 2845 // 3400
-    if predictive or half_nat:
-        version = b"EN4D"
+    if predictive or half_nat or implicit:
+        version = b"EN4J" if implicit else b"EN4D"
         # Fixed vocabulary and suffix costs occupy more of the smallest files.
         limit = budget * 13 // 20 if budget <= 3_000_000 else budget * 39 // 48
         if half_nat:
@@ -310,6 +339,7 @@ def pack(
             entropy=entropy,
             predictive=predictive,
             half_nat=half_nat,
+            implicit=implicit,
         )
         payload = version + digest + body
         if len(payload) <= budget:
@@ -343,18 +373,21 @@ def _decode(f, previous, decompress=zlib.decompress):
     return words, -score.astype("f4") / 4, count, backoff
 
 
-def _write(f, path, decompress=zlib.decompress, *, entropy=False):
+def _write(f, path, decompress=zlib.decompress, *, entropy=False, implicit=False):
     info = f.read(_INFO.size)
     (size,) = struct.unpack("<I", f.read(4))
     levels = [_decode(f, 0, decompress)]
     words = levels[0][0]
-    ranked = np.frombuffer(f.read(2 * len(words)), "<u2")
+    if implicit:
+        ranked = _implicit_rank(info, words, levels[0][1])
+    else:
+        ranked = np.frombuffer(f.read(2 * len(words)), "<u2")
     if not np.array_equal(np.sort(ranked), words):
         raise ValueError("Invalid word rank permutation")
     if entropy:
         from . import small_en_entropy
 
-        levels = small_en_entropy.decode_body(f, levels[0], ranked)
+        levels = small_en_entropy.decode_body(f, levels[0], ranked, lanes=128 if implicit else 512)
     # All unigrams get states. Longer leaves only need the parent arc.
     offsets = []
     total = 0
@@ -403,13 +436,13 @@ def unpack(source, root, bin_dir):
     output.mkdir(parents=True, exist_ok=True)
     with (Path(source) / _NAME).open("rb") as f, TemporaryDirectory(dir=output) as tmp:
         version = f.read(4)
-        if version not in (b"EN4A", b"EN4B", b"EN4D"):
+        if version not in (b"EN4A", b"EN4B", b"EN4D", b"EN4J"):
             raise ValueError("Unsupported English language model version")
         if f.read(32) != digest:
             raise ValueError("English language model and word IDs do not match")
         path = Path(tmp) / "G.carpa"
         codec = zlib.decompress if version == b"EN4A" else bz2.decompress
-        _write(f, path, codec, entropy=version == b"EN4D")
+        _write(f, path, codec, entropy=version in (b"EN4D", b"EN4J"), implicit=version == b"EN4J")
         (output / "words.txt").hardlink_to(words.resolve())
         path.replace(output / path.name)
     return output
