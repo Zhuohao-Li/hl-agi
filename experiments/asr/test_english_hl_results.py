@@ -54,6 +54,7 @@ def test_english_basis_and_reranking_share_the_same_control():
             ("curve_fast", 648, 174, 8.6043),
             ("curve_single", 644, 177, 8.5863),
             ("previous", 643, 176, 8.5822),
+            ("short_margin", 628, 177, 8.2626),
         ),
     )
 
@@ -83,6 +84,7 @@ def test_selection_compares_the_same_policies_on_other_recordings():
             ("curve_fast", 927, 246, 7.9570),
             ("curve_single", 925, 250, 7.9739),
             ("previous", 916, 256, 7.9124),
+            ("short_margin", 909, 259, 7.9561),
         ),
     )
     gains = Counter()
