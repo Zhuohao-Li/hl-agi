@@ -187,3 +187,32 @@ def test_identity_transform_uses_only_first_pass_when_needed(recipe, monkeypatch
     monkeypatch.setattr(kaldi_full.kaldi_fusion._Session, "blend", lambda *_, **kwargs: {})
     with pytest.raises(ValueError, match="utterance map"):
         kaldi_full.gated(recipe, "demo")
+
+
+@pytest.mark.parametrize("mode", ["single", "fast"])
+def test_calibrated_paths_preserve_identity_fallback(recipe, monkeypatch, mode):
+    from experiments.asr import kaldi_calibration
+
+    active = {"a": True, "b": False}
+    monkeypatch.setattr(kaldi_full.kaldi_gate, "by_utterance", lambda *_: active)
+    monkeypatch.setattr(kaldi_full, "rescore", lambda *args, **kwargs: None)
+    marker = recipe / "data/lang_fourgram/calibrate"
+    marker.parent.mkdir(exist_ok=True)
+    marker.write_text(mode)
+    with pytest.raises(ValueError, match="calibration"):
+        kaldi_full.gated(recipe, "demo")
+    (recipe / "exp/sat/graph_direct/basis.mat").touch()
+
+    def decode(self, sources, penalty):
+        assert next(iter(sources)).first_pass
+        return {"a": ["unused"], "b": ["first"]}
+
+    def calibrate(root, split, baseline, *, fast):
+        assert root == recipe and split == "demo"
+        assert baseline == {"a": [], "b": ["first"]}
+        assert fast == (mode == "fast")
+        return {**baseline, "a": ["calibrated"]}
+
+    monkeypatch.setattr(kaldi_full.kaldi_fusion._Session, "blend", decode)
+    monkeypatch.setattr(kaldi_calibration, "rerank", calibrate)
+    assert kaldi_full.gated(recipe, "demo") == {"a": ["calibrated"], "b": ["first"]}

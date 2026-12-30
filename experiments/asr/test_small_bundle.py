@@ -158,6 +158,7 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
 
     assets = _assets(tmp_path / "assets")
     (assets / "en_graph" / small_lex.NAME).write_bytes(b"new words")
+    (assets / "en_graph/calibrate").write_text("fast\n")
     (assets / "acoustic/en.basis").write_bytes(b"basis")
     app = tmp_path / "extended.pyz"
     small_bundle._write(app, assets)
@@ -172,6 +173,7 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
 
     def extend(source, target):
         assert (source / small_lex.NAME).read_bytes() == b"new words" and target == root
+        (target / "data/lang_fourgram").mkdir(parents=True)
         events.append("extend")
 
     def compile(target, lang_dir):
@@ -187,6 +189,11 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
     monkeypatch.setattr(small_adapt, "unpack", lambda *args: events.append("basis"))
     small_run.prepare(app, workspace, ["en"], tmp_path)
     assert events == ["sat", "grammar", "lm", "extend", "compile", "basis"]
+    assert (root / "data/lang_fourgram/calibrate").read_text() == "fast\n"
+    with pytest.raises(ValueError, match="calibration"):
+        small_bundle.build(app, 1000, calibration="single")
+    with pytest.raises(ValueError, match="calibration"):
+        small_bundle.build(app, 1000, calibration="fast", lexicon=tmp_path, adapted=False)
 
 
 @pytest.mark.parametrize("languages", [("en",), ("zh",), ("en", "zh")])

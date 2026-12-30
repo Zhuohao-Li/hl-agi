@@ -10,6 +10,7 @@ from .kaldi_setup import BASE
 
 MODULES = (
     *kaldi_pack.MODULES,
+    "kaldi_calibration",
     "kaldi_lm",
     "small_acoustic",
     "small_adapt",
@@ -70,6 +71,7 @@ def build(
     word_pairs=False,
     english_entropy=False,
     english_step=None,
+    calibration=None,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -77,6 +79,10 @@ def build(
         raise ValueError("--refine-zh requires speaker bases")
     if word_pairs and lexicon is None:
         raise ValueError("--word-pairs requires --lexicon")
+    if calibration is not None and (
+        calibration not in ("single", "fast") or lexicon is None or not adapted
+    ):
+        raise ValueError("English calibration requires an expanded lexicon and speaker bases")
     if english_step is not None and (type(english_step) is not int or not 1 <= english_step <= 250):
         raise ValueError("Expected an integer English quantization step in [1, 250]")
     if output.suffix != ".pyz" or output.is_symlink():
@@ -126,6 +132,8 @@ def build(
                         lexicon,
                         assets / "en_graph",
                     )
+                    if calibration:
+                        (assets / "en_graph/calibrate").write_text(calibration + "\n")
                     if word_pairs:
                         from . import kaldi_full
 
@@ -147,6 +155,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
+    parser.add_argument(
+        "--calibrate-en", choices=("single", "fast"), help="Reweight complete English word lattices"
+    )
     parser.add_argument(
         "--english-step",
         type=int,
@@ -179,5 +190,6 @@ if __name__ == "__main__":
         word_pairs=args.word_pairs,
         english_entropy=args.english_entropy,
         english_step=args.english_step,
+        calibration=args.calibrate_en,
     )
     print(dict(sizes), sizes.total(), "bytes")

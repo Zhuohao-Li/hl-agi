@@ -45,16 +45,29 @@ def gated(root, split):
     compact = (root / "exp/sat/graph_direct/basis.mat").is_file()
     temperature = 1.5 if compact else 1
     active = kaldi_gate.by_utterance(root, split)
+    marker = root / "data/lang_fourgram/calibrate"
+    mode = marker.read_text().strip() if marker.is_file() else None
+    if mode is not None and (not compact or mode not in ("single", "fast")):
+        raise ValueError("Invalid compact English calibration mode")
     result = {}
     with kaldi_fusion.session(root, split) as engine:
         for applied in sorted(set(active.values())):
             rescore(root, split, fourgram=True, first_pass=not applied)
+            if applied and mode:
+                # The calibrated pass decodes these lattices itself. Preserve
+                # the original SI fallback for clips without speaker adaptation.
+                result.update({k: [] for k, used in active.items() if used})
+                continue
             source = kaldi_fusion.Source(root, "fourgram", 15, temperature, first_pass=not applied)
             # A small reward makes it slightly less costly to retain a short word.
             hyps = engine.blend({source: 1}, penalty=-0.25 if compact else 0)
             if hyps.keys() != active.keys():
                 raise ValueError("Rescored English lattices do not match the utterance map")
             result.update({k: hyps[k] for k, used in active.items() if used == applied})
+    if mode:
+        from . import kaldi_calibration
+
+        return kaldi_calibration.rerank(root, split, result, fast=mode == "fast")
     return result
 
 
