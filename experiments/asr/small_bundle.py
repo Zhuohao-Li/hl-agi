@@ -121,6 +121,8 @@ def build(
     english_entropy=False,
     english_predictive=False,
     english_step=None,
+    english_si_step=None,
+    english_weight_bits=None,
     english_curvature=False,
     calibration=None,
     english_syntax=False,
@@ -150,6 +152,17 @@ def build(
         raise ValueError("English calibration requires an expanded lexicon and speaker bases")
     if english_step is not None and (type(english_step) is not int or not 1 <= english_step <= 250):
         raise ValueError("Expected an integer English quantization step in [1, 250]")
+    if english_si_step is not None or english_weight_bits is not None:
+        if english_step is None:
+            raise ValueError("SI and mixture weight options require --english-step")
+        if english_si_step is not None and (
+            type(english_si_step) is not int or not 1 <= english_si_step <= 500
+        ):
+            raise ValueError("Expected an integer SI step in [1, 500]")
+        if english_weight_bits is not None and (
+            type(english_weight_bits) is not int or english_weight_bits not in (15, 16)
+        ):
+            raise ValueError("Expected a 15- or 16-bit probability grid")
     if output.suffix != ".pyz" or output.is_symlink():
         raise ValueError("Choose a regular .pyz output")
     if word_pairs or english_syntax:
@@ -171,7 +184,12 @@ def build(
                     # Quantize the original floats only after validating the unmodified export.
                     small_mmi.packed(mmi, sat, lang="en", raw_base=BASE)
                     sat = mmi / "export/exp/sat"
-                data = small_acoustic.pack_relative(sat, english_step, 2 * english_step)
+                data = small_acoustic.pack_relative(
+                    sat,
+                    english_step,
+                    english_si_step or 2 * english_step,
+                    weight_bits=english_weight_bits,
+                )
             elif fits.get(name) is not None:
                 from . import small_mmi
 
@@ -265,6 +283,12 @@ if __name__ == "__main__":
         help="English GMM precision in thousandths of a standard deviation",
     )
     parser.add_argument(
+        "--english-si-step", type=int, help="Override the alignment model's doubled step"
+    )
+    parser.add_argument(
+        "--english-weight-bits", type=int, choices=(15, 16), help="Round common mixture weights"
+    )
+    parser.add_argument(
         "--english-entropy", action="store_true", help="Encode conditional word ranks and costs"
     )
     parser.add_argument(
@@ -303,6 +327,8 @@ if __name__ == "__main__":
         english_entropy=args.english_entropy,
         english_predictive=args.english_predictive,
         english_step=args.english_step,
+        english_si_step=args.english_si_step,
+        english_weight_bits=args.english_weight_bits,
         english_curvature=args.english_curvature,
         calibration=args.calibrate_en,
         english_syntax=args.english_syntax,

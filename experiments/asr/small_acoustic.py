@@ -142,11 +142,35 @@ def _relative(params, center, step):
     return q.astype("<i2")
 
 
-def pack_relative(sat, sat_step=24, si_step=48):
+def _grid_weights(counts, raw, bits):
+    """Free mantissa bits for finer SI coordinates while preserving rare components."""
+    if type(bits) is not int or bits not in (15, 16):
+        raise ValueError("Expected a 15- or 16-bit probability grid")
+    sizes = np.frombuffer(counts, "u1,<i4")["f1"]
+    w = np.frombuffer(raw, "<f4")
+    if not len(sizes) or sizes.min() < 1 or sizes.sum() != len(w) or not np.all(w > 0):
+        raise ValueError("Invalid Gaussian weights")
+    starts = np.cumsum(sizes) - sizes
+    if not np.allclose(np.add.reduceat(w.astype("f8"), starts), 1):
+        raise ValueError("Unnormalized Gaussian weights")
+    grid = 1 << bits
+    q = np.where(w < 8 / grid, w, np.rint(w * grid) / grid)
+    # Absorb each state's rounding residual in its most probable component.
+    peaks = [i + w[i : i + n].argmax() for i, n in zip(starts, sizes, strict=True)]
+    q[peaks] += 1 - np.add.reduceat(q.astype("f8"), starts)
+    if not np.all(q > 0):
+        raise ValueError("Gaussian weight rounding underflow")
+    return q.astype("<f4", copy=False).tobytes()
+
+
+def pack_relative(sat, sat_step=24, si_step=48, *, weight_bits=None):
     """Quantize SAT and alignment means in thousandths of a standard deviation."""
     if any(type(v) is not int or not 1 <= v <= 500 for v in (sat_step, si_step)):
         raise ValueError("Expected integer SAT2 steps in [1, 500]")
     sat, header, counts, weights, w, first, second = _load(sat)
+    if weight_bits is not None:
+        weights = _grid_weights(counts, weights, weight_bits)
+        w = _grid_weights(counts, w, weight_bits)
     qa = _relative(first.astype("f8"), (0, 0), sat_step / 1000)
     restored = _restore(qa, (0, 0), sat_step / 1000)
     # Residuals against decoded SAT avoid compounding the first rounding error.

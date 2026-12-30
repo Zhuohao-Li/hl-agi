@@ -340,10 +340,11 @@ def test_mmi_only_replaces_requested_main_model(tmp_path, monkeypatch, languages
             assert z.read(f"acoustic/{name}.sat") == expected
         assert all("mmi" not in path for path in z.namelist())
 
-    def relative(sat, step, alignment_step):
+    def relative(sat, step, alignment_step, *, weight_bits):
         original = small_bundle.BASE / small_run.ROOTS["en"] / "exp/sat"
         assert sat == (tmp_path / "en/export/exp/sat" if "en" in languages else original)
-        assert (step, alignment_step) == (24, 48)
+        assert (step, alignment_step) == (24, 40 if weight_bits else 48)
+        assert weight_bits in (None, 15)
         return b"relative"
 
     monkeypatch.setattr(small_bundle.small_acoustic, "pack_relative", relative)
@@ -353,6 +354,15 @@ def test_mmi_only_replaces_requested_main_model(tmp_path, monkeypatch, languages
         assert z.read("acoustic/en.sat") == b"relative"
         assert z.read("acoustic/zh.sat") == (b"zh" if "zh" in languages else b"original")
         assert z.read("acoustic/tree.sat") == b"original"
+    small_bundle.build(
+        app, 1000, english_step=24, english_si_step=40, english_weight_bits=15, mmi=fits.get("en")
+    )
+    with pytest.raises(ValueError, match="require --english-step"):
+        small_bundle.build(app, 1000, english_si_step=40)
+    with pytest.raises(ValueError, match="SI step"):
+        small_bundle.build(app, 1000, english_step=24, english_si_step=0)
+    with pytest.raises(ValueError, match="probability grid"):
+        small_bundle.build(app, 1000, english_step=24, english_weight_bits=8)
     with pytest.raises(ValueError, match="step"):
         small_bundle.build(app, 1000, english_step=251)
 

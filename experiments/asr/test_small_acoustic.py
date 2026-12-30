@@ -35,6 +35,39 @@ def source(tmp_path):
     return src
 
 
+@pytest.mark.parametrize("bits", [15, 16])
+def test_probability_grid_preserves_tiny_components_and_each_mixture(bits):
+    sizes = codec._int(3) + codec._int(2) + codec._int(1)
+    original = np.asarray([1e-5, 0.71233, 0.28766, 0.2, 0.8, 1.0], dtype="<f4")
+    raw = codec._grid_weights(sizes, original.tobytes(), bits)
+    decoded = np.frombuffer(raw, "<f4")
+    assert decoded[0] == original[0]
+    assert decoded[-1] == 1
+    assert np.all(decoded > 0)
+    assert not np.array_equal(original, decoded)
+    assert np.max(np.abs(decoded - original)) <= 1 / (1 << bits)
+    np.testing.assert_allclose(np.add.reduceat(decoded, [0, 3, 5]), 1, rtol=1e-7)
+    with pytest.raises(ValueError, match="Unnormalized"):
+        codec._grid_weights(sizes, (original / 2).tobytes(), bits)
+    with pytest.raises(ValueError, match="Invalid Gaussian"):
+        codec._grid_weights(sizes, raw[:-4], bits)
+    with pytest.raises(ValueError, match="probability grid"):
+        codec._grid_weights(sizes, raw, 8)
+
+
+def test_weight_grid_is_optional_and_uses_existing_sat2_reader(source, tmp_path):
+    old, rounded = tmp_path / "old", tmp_path / "rounded"
+    codec.unpack(codec.pack_relative(source, 24, 40), old)
+    codec.unpack(codec.pack_relative(source, 24, 40, weight_bits=15), rounded)
+    for key in ("final.mdl", "final.alimdl"):
+        header, counts, weights, pair = codec._read((old / key).read_bytes())
+        assert weights == codec._read((source / key).read_bytes())[2]
+        h, n, w, updated = codec._read((rounded / key).read_bytes())
+        assert (h, n) == (header, counts)
+        assert w == codec._grid_weights(n, weights, 15)
+        np.testing.assert_array_equal(updated, pair)
+
+
 @pytest.mark.parametrize("bits", [6, 10, 12, 13])
 def test_reconstruct_without_originals(source, tmp_path, bits):
     data = codec.pack(source, bits)
