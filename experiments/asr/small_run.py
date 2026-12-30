@@ -52,7 +52,14 @@ def _graph(name, work, seeds, bin_dir):
         folder = small_graph.unpack(graph, root, bin_dir, compile_graph=False)
         small_en.unpack(seeds / "en_lm", root, bin_dir)
         small_lex.unpack(graph, root, bin_dir=bin_dir)
-        for asset in ("calibrate", "syntax.bin", "topic.bin", "previous.bin"):
+        for asset in (
+            "calibrate",
+            "syntax.bin",
+            "topic.bin",
+            "previous.bin",
+            "tri.bin",
+            "special.bin",
+        ):
             if (graph / asset).is_file():
                 (root / "data/lang_fourgram" / asset).write_bytes((graph / asset).read_bytes())
         small_graph.mkgraph(root, folder)

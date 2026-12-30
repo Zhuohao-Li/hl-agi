@@ -13,6 +13,7 @@ MODULES = (
     "kaldi_calibration",
     "kaldi_lm",
     "kaldi_syntax",
+    "kaldi_tiny",
     "small_acoustic",
     "small_adapt",
     "small_centroids",
@@ -91,7 +92,7 @@ def _pack_speaker(assets, name, *, clean460=False, english_curvature=False):
     (assets / "acoustic" / f"{name}.basis").write_bytes(payload)
 
 
-def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False):
+def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False, class_lm=None):
     """Use exactly the vocabulary that small_lex restores on a fresh host."""
     from . import english_text, kaldi_full, kaldi_syntax_fit, small_lex
 
@@ -106,6 +107,13 @@ def _pack_syntax(graph, labels, *, clean460=False, topic=None, previous=False):
         wordfile = Path(tmp) / "words.txt"
         wordfile.write_text("".join(f"{w} {i}\n" for w, i in words.items()))
         table = kaldi_syntax_fit.build(kaldi_full.FOURGRAM, wordfile, texts, temp_dir=tmp)
+        if class_lm is not None:
+            from . import kaldi_tiny_fit
+
+            grammar, neighbors = kaldi_tiny_fit.build(class_lm, wordfile, table, temp_dir=tmp)
+            (graph / "tri.bin").write_bytes(grammar)
+            (graph / "special.bin").write_bytes(neighbors)
+            return
         if topic is not None:
             from . import kaldi_topic_fit
 
@@ -187,6 +195,7 @@ def build(
     english_curvature=False,
     calibration=None,
     english_syntax=False,
+    english_class_lm=None,
     clean460=False,
     english_topic=None,
     english_previous=False,
@@ -219,8 +228,13 @@ def build(
         raise ValueError("--english-topic requires --english-syntax")
     if english_previous and english_topic is None:
         raise ValueError("--english-previous requires --english-topic")
-    if syntax_hours is not None and (not english_syntax or syntax_hours not in (100, 460)):
-        raise ValueError("--syntax-hours requires --english-syntax and 100 or 460")
+    if english_class_lm is not None and (english_syntax or calibration is None):
+        raise ValueError("--english-class-lm requires --calibrate-en without --english-syntax")
+    syntax = english_syntax or english_class_lm is not None
+    if syntax_hours is not None and (not syntax or syntax_hours not in (100, 460)):
+        raise ValueError(
+            "--syntax-hours requires --english-syntax or --english-class-lm and 100 or 460"
+        )
     if english_syntax and calibration is None:
         raise ValueError("--english-syntax requires --calibrate-en")
     if calibration is not None and (
@@ -237,7 +251,7 @@ def build(
     }
     if output.suffix != ".pyz" or output.is_symlink():
         raise ValueError("Choose a regular .pyz output")
-    if word_pairs or english_syntax:
+    if word_pairs or syntax:
         from . import kaldi_full
 
         kaldi_full.verify_archive(kaldi_full.FOURGRAM)
@@ -284,13 +298,14 @@ def build(
                     )
                     if calibration:
                         (assets / "en_graph/calibrate").write_text(calibration + "\n")
-                    if english_syntax:
+                    if syntax:
                         _pack_syntax(
                             assets / "en_graph",
                             root / "data/lang_books/words.txt",
                             clean460=clean460 if syntax_hours is None else syntax_hours == 460,
                             topic=english_topic,
                             previous=english_previous,
+                            class_lm=english_class_lm,
                         )
                     if word_pairs:
                         small_lex.pack_pairs(
@@ -347,6 +362,12 @@ if __name__ == "__main__":
         "--english-syntax",
         action="store_true",
         help="Use class trigrams from the chosen English training split",
+    )
+    parser.add_argument(
+        "--english-class-lm",
+        type=Path,
+        metavar="LIBRISPEECH_LM",
+        help="Use a class fallback during calibration, built from librispeech-lm-norm.txt.gz",
     )
     for language in ("english", "mandarin"):
         parser.add_argument(
@@ -430,6 +451,7 @@ if __name__ == "__main__":
         english_curvature=args.english_curvature,
         calibration=args.calibrate_en,
         english_syntax=args.english_syntax,
+        english_class_lm=args.english_class_lm,
         english_topic=args.english_topic,
         english_previous=args.english_previous,
         syntax_hours=args.syntax_hours,

@@ -202,7 +202,13 @@ def _calibrate(lines, lm, lex):
                 raise ValueError("Ambiguous four-gram history")
             if not word:
                 seq = ()
-        lp, uni, bi, tri, bo = language(seq) if seq else (0.0,) * 5
+        scores = language(seq) if seq else (0.0,) * 5
+        if len(scores) == 6:
+            # Correct the LM already charged by Kaldi before applying the same OOF features.
+            lp, uni, bi, tri, bo, delta = scores
+            graph += delta
+        else:
+            lp, uni, bi, tri, bo = scores
         shift = w[0] * graph + w[1] * (graph + lp) + w[2] * lp
         shift += w[3] * uni + w[4] * bi + w[5] * tri + w[6] * bo + lexical
         graph += 1.5 * shift
@@ -326,6 +332,13 @@ def rerank(root, split, baseline, *, fast=True, capture=None):
             topic=topic.read_bytes() if topic.is_file() else None,
             previous=previous.read_bytes() if previous.is_file() else None,
         )
+
+    compact = table.with_name("tri.bin")
+    neighbors = table.with_name("special.bin")
+    if compact.is_file() or neighbors.is_file():
+        from .kaldi_tiny import Tiny
+
+        lm = Tiny(compact.read_bytes(), neighbors.read_bytes(), wordfile).wrap(lm)
 
     def decode(inputs, weights):
         if grammar is None:
