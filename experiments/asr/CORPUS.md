@@ -10,7 +10,7 @@
 | 普通话 | wide | 35,630 | 239 | 44.20 h | 110 |
 | 普通话 | corpus 和 context 共用 | 119,400 | 339 | 149.78 h | 338 |
 
-- [LibriSpeech train-clean-100](https://www.openslr.org/12/) 去掉开发说话人 460 的 126 条录音。[AISHELL-1 train](https://www.openslr.org/33/) 去掉开发说话人 S0723。表中计数为词典过滤后用于强制对齐的录音数。每行都是独立的训练清单，不能相加。数据版本、署名和摘要见 [英文加载器](libri_rest.py) 和[普通话加载器](aishell_rest.py)。
+- [LibriSpeech train-clean-100](https://www.openslr.org/12/) 去掉开发说话人 460 的 126 条录音。[AISHELL-1 train](https://www.openslr.org/33/) 去掉开发说话人 S0723。表中计数为词典过滤后用于强制对齐的录音数。普通话 `wide` 和 13 小时辅路的训练录音都包含在 `corpus` 内，各模型训练时长不能相加。数据版本、署名和摘要见 [英文加载器](libri_rest.py) 和[普通话加载器](aishell_rest.py)。
 - 先从约 13 小时的 `scale` 模型做强制对齐。`wide` 和 `corpus` 复用三音素树和线性投影，重新估计高斯分布及说话人变换。英文 `deep` 这个目录存放从同一份 100 小时录音重建的决策树、LDA、MLLT 和说话人自适应 GMM。新树使用独立的解码图。
 - 英文主路使用[扩一万词的图](SCALING.md#跨说话人复核)，扣除原语言模型，再加上 [OpenSLR 11](https://www.openslr.org/11/) 的四元概率。单路逆声学尺度为 15。融合版本分别用 18、9、9，按 2∶1∶1 合并主路与 [VoxForge GMM](kaldi_vox.py) 的原始和适配词格，最后做最小贝叶斯风险解码。VoxForge 是外部传统声学模型，未计入自有训练时长。
 - 普通话的 MFCC 加入基频。某句未能估计出非单位说话人变换时，选第一遍候选，其余选最终候选。每个模型分别执行这条规则，用[同一张四元字串表](FOURGRAM.md)重算语言代价。双路版本再按 2∶1 融合主模型和独立重建树的 13 小时模型。
@@ -40,12 +40,14 @@
 | 英文新树及投影，融合 VoxForge | 53/501 | 76/697 | 300/2,564 · 11.70% |
 | [普通话 149.78 小时，旧树，单路](kaldi-corpus-zh-confirm.csv) | 67/188 | 52/553 | 274/1,735 · 15.79% |
 | 普通话 149.78 小时，旧树加 13 小时辅路 | 70/188 | 52/553 | 248/1,735 · 14.29% |
+| [普通话 149.78 小时，新树，单路](kaldi-context-zh-confirm.csv) | 68/188 | 46/553 | 235/1,735 · 13.54% |
+| 普通话 149.78 小时，新树加 13 小时辅路 | 66/188 | 48/553 | 228/1,735 · 13.14% |
 
 英文重建后的模型有 2,784 个声学状态和 50,000 个高斯分量。最后一次对齐覆盖全部 28,413 句。初始化时 SPN 噪声状态没有观测统计，需谨慎看待噪声及非语音事件的识别效果。相同尺度 15 下，新树与投影让 27 位确认集说话人改善、8 位持平、5 位退步。固定新树和尺度 18，三元换四元从 375 降至 280 词错。加入 VoxForge 多错 20 词。改成尺度 18、插词代价 −0.5，开发和验证合计从 116 错降到 112 错，确认集仍为 280 错。
 
 普通话 `corpus` 初次适配后的对齐少 1 句，第 4 和第 9 次更新前重做对齐均覆盖全部 119,400 句。与 44 小时的双路版本比较，扩大语料后少错 19 字。按说话人重抽样的降幅区间为 −0.41 至 2.71 个百分点，样本还不足以排除没有改善的可能。
 
-普通话 `context` 沿用相同的线性投影和初始适配变换，重建三音素决策树和高斯分布。最后一次对齐有两句失败，合计 8.095 秒，实际参与最后几轮估计的有 119,398 句、149.776 小时。评测不丢弃识别失败的录音。
+普通话 `context` 沿用相同的线性投影和初始适配变换，重建三音素决策树和高斯分布。最后一次对齐有两句失败，合计 8.095 秒，实际参与最后几轮估计的有 119,398 句、149.776 小时。评测不丢弃识别失败的录音。新树有 3,392 个声学状态、65,166 个高斯分量。融合时 9 位说话人改善、23 位持平、8 位退步，CER 降幅区间为 −0.41 至 1.42 个百分点。出于准确率优先的考虑，完整评测使用双路，并保留省 337 MiB 的单路命令。
 
 ### 候选里有没有正确答案
 
@@ -57,9 +59,10 @@
 
 ## 复跑
 
-在仓库根目录完成 [13 小时对照](SCALING.md) 和[四元模型及独立三音素树](FOURGRAM.md)。保留扩词图、原数据和特征目录。以下使用相同的分片数，硬件和 Kaldi 版本可能影响特征、对齐和浮点运算。预留充足磁盘供解压录音、训练归档和候选格使用。
+在仓库根目录完成 [13 小时对照](SCALING.md) 和[四元模型及独立三音素树](FOURGRAM.md)。保留扩词图、原数据和特征目录。以下使用相同的分片数，硬件和 Kaldi 版本可能影响特征、对齐和浮点运算。预留充足磁盘供解压录音、训练归档和候选格使用。以下为首次运行顺序。英文扩词图只建一次，重放同一模型和词表时请跳过 `graph expand --system deep`，已有目录不会被覆盖。
 
 ```sh
+set -e
 uv run --with pyarrow==19.0.1 --with soundfile==0.13.1 python -m experiments.asr.libri_rest
 uv run --with pyarrow==21.0.0 python -m experiments.asr.aishell_rest --shards 35
 .venv/bin/python -m experiments.asr.kaldi_wide en all --nj 9
@@ -82,21 +85,28 @@ for s in dev validation confirm; do
 done
 .venv/bin/python -m experiments.asr.kaldi_impact en full18_mix fourgram18_mix runs/scale/wide-en-confirm.csv
 .venv/bin/python -m experiments.asr.kaldi_impact zh fourgram blend runs/scale/wide-zh-confirm.csv
+.venv/bin/python -m experiments.asr.kaldi_impact zh fourgram blend runs/scale/context-zh-confirm.csv
 .venv/bin/python -m experiments.asr.kaldi_oracle --system wide
 .venv/bin/python -m experiments.asr.kaldi_oracle --system deep
 ```
 
 ## 只用已经听过的语音适配
 
-同一批 confirm 按说话人分组，每人三句，按原始录音 ID 排序。每句只看当前和前面最多两句的音频。首句必须与逐条独立识别的结果完全一致。两侧都用 `wide` 单路最终格和四元语言表，尺度固定 18。普通话没有第一遍回退，英文没有 VoxForge 辅助，分数与上面的融合实验分开解释。
+同一批 confirm 按说话人分组，每人三句，按原始录音 ID 排序。每句只看当前和前面最多两句的音频。首句必须与逐条独立识别的结果完全一致。两侧都用同一模型的单路最终格和四元语言表，尺度固定 18。普通话没有第一遍回退，英文没有 VoxForge 辅助，分数与上面的融合实验分开解释。
 
 | 语言 | 第一条错误数 | 第二条 | 第三条 | 独立识别 → 带历史 |
 | --- | ---: | ---: | ---: | ---: |
-| 英文 | 129 → 129 | 93 → 79 | 160 → 148 | 382 → 356 / 2,564 · 14.90% → 13.88% |
-| 普通话 | 84 → 84 | 84 → 59 | 144 → 121 | 312 → 264 / 1,735 · 17.98% → 15.22% |
+| 英文 wide | 129 → 129 | 93 → 79 | 160 → 148 | 382 → 356 / 2,564 · 14.90% → 13.88% |
+| 普通话 wide | 84 → 84 | 84 → 59 | 144 → 121 | 312 → 264 / 1,735 · 17.98% → 15.22% |
+| 英文 deep | 81 → 81 | 69 → 71 | 130 → 112 | 280 → 264 / 2,564 · 10.92% → 10.30% |
+| 普通话 context | 70 → 70 | 66 → 49 | 121 → 108 | 257 → 227 / 1,735 · 14.81% → 13.08% |
+
+英文新模型的第二句合计多错两个词，改善主要来自第三句。独立条件和英文最终方案的错误总数碰巧都是 280，两者逆声学尺度分别为 18 和 15，不能假设逐词结果一致。
 
 ```sh
 .venv/bin/python -m experiments.asr.kaldi_causal_eval confirm --system wide --fourgram
+.venv/bin/python -m experiments.asr.kaldi_causal_eval confirm --lang en --system deep --fourgram
+.venv/bin/python -m experiments.asr.kaldi_causal_eval confirm --lang zh --system context --fourgram
 .venv/bin/python -m experiments.asr.kaldi_causal zh current.wav --history older.wav recent.wav --system wide --fourgram
 ```
 
