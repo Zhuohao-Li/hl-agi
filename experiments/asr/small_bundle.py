@@ -17,6 +17,7 @@ MODULES = (
     "small_graph",
     "small_graph_en",
     "small_graph_zh",
+    "small_lex",
     "small_run",
     "small_zh",
 )
@@ -50,8 +51,8 @@ def _pack_speaker(assets, name):
     (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
 
 
-def build(output, english_bytes, *, adapted=True):
-    from . import small_en, small_graph, small_zh
+def build(output, english_bytes, *, adapted=True, lexicon=None):
+    from . import small_en, small_graph, small_lex, small_zh
 
     if output.suffix != ".pyz" or output.is_symlink():
         raise ValueError("Choose a regular .pyz output")
@@ -70,6 +71,13 @@ def build(output, english_bytes, *, adapted=True):
             small_graph.pack(root, assets / f"{lang}_graph")
             if lang == "en":
                 codec.pack(root, assets / "en_lm", budget=english_bytes, coverage=True)
+                if lexicon is not None:
+                    small_lex.pack(
+                        root / "data/lang_books",
+                        BASE / "variants/en/expand/data/local/dict",
+                        lexicon,
+                        assets / "en_graph",
+                    )
             else:
                 codec.pack(root, assets / "zh_lm", budget=15_000_000)
         app = Path(tmp) / "model.pyz"
@@ -83,6 +91,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
     parser.add_argument("--no-basis", action="store_true", help="Omit short-clip speaker bases")
+    parser.add_argument("--lexicon", type=Path, help="Extend English with OpenSLR 11 pronunciations")
     args = parser.parse_args()
-    sizes = build(args.output, args.english_bytes, adapted=not args.no_basis)
+    sizes = build(args.output, args.english_bytes, adapted=not args.no_basis, lexicon=args.lexicon)
     print(dict(sizes), sizes.total(), "bytes")

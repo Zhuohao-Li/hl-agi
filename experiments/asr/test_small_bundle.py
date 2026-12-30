@@ -144,3 +144,46 @@ def test_speaker_basis_comes_from_matching_training_run(tmp_path, monkeypatch):
     (origin / ".complete").write_text("other training set")
     with pytest.raises(ValueError, match="Training transforms"):
         small_bundle._pack_speaker(assets, "en")
+
+
+def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeypatch):
+    from experiments.asr import (
+        kaldi_setup,
+        small_acoustic,
+        small_adapt,
+        small_en,
+        small_graph,
+        small_lex,
+    )
+
+    assets = _assets(tmp_path / "assets")
+    (assets / "en_graph" / small_lex.NAME).write_bytes(b"new words")
+    (assets / "acoustic/en.basis").write_bytes(b"basis")
+    app = tmp_path / "extended.pyz"
+    small_bundle._write(app, assets)
+    workspace = tmp_path / "expanded"
+    root = workspace / "kaldi" / small_run.ROOTS["en"]
+    events = []
+
+    def grammar(source, target, bin_dir, *, compile_graph):
+        assert source.name == "en_graph" and target == root and not compile_graph
+        events.append("grammar")
+        return root / "data/lang_books"
+
+    def extend(source, target):
+        assert (source / small_lex.NAME).read_bytes() == b"new words" and target == root
+        events.append("extend")
+
+    def compile(target, lang_dir):
+        assert target == root and lang_dir == root / "data/lang_books"
+        events.append("compile")
+
+    monkeypatch.setattr(kaldi_setup, "configure", lambda *args: None)
+    monkeypatch.setattr(small_acoustic, "unpack", lambda *args: events.append("sat"))
+    monkeypatch.setattr(small_graph, "unpack", grammar)
+    monkeypatch.setattr(small_en, "unpack", lambda *args: events.append("lm"))
+    monkeypatch.setattr(small_lex, "unpack", extend)
+    monkeypatch.setattr(small_graph, "mkgraph", compile)
+    monkeypatch.setattr(small_adapt, "unpack", lambda *args: events.append("basis"))
+    small_run.prepare(app, workspace, ["en"], tmp_path)
+    assert events == ["sat", "grammar", "lm", "extend", "compile", "basis"]

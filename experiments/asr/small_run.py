@@ -39,13 +39,22 @@ def _key(app):
 
 
 def _graph(name, work, seeds, bin_dir):
-    from . import kaldi_setup, small_acoustic, small_adapt, small_graph
+    from . import kaldi_setup, small_acoustic, small_adapt, small_en, small_graph, small_lex
 
     root = work / "kaldi" / ROOTS[name]
     lang = "en" if name == "en" else "zh"
     kaldi_setup.configure(root, lang, work / "recipes", bin_dir)
     small_acoustic.unpack((seeds / "acoustic" / f"{name}.sat").read_bytes(), root / "exp/sat")
-    small_graph.unpack(seeds / f"{lang}_graph", root, bin_dir)
+    graph = seeds / f"{lang}_graph"
+    if lang == "en" and (graph / small_lex.NAME).is_file():
+        # Both grammars start with the same small vocabulary. Extend in lockstep
+        # before composing the decoder, keeping the original n-gram IDs intact.
+        folder = small_graph.unpack(graph, root, bin_dir, compile_graph=False)
+        small_en.unpack(seeds / "en_lm", root, bin_dir)
+        small_lex.unpack(graph, root)
+        small_graph.mkgraph(root, folder)
+    else:
+        small_graph.unpack(graph, root, bin_dir)
     basis = seeds / "acoustic" / f"{name}.basis"
     if basis.is_file():
         small_adapt.unpack(basis.read_bytes(), root / "exp/sat/graph_direct/basis.mat")
@@ -53,7 +62,7 @@ def _graph(name, work, seeds, bin_dir):
 
 def prepare(app, work, langs, bin_dir, jobs=1):
     """Expand only requested languages. A failed build cannot serve as a ready cache."""
-    from . import small_en, small_zh
+    from . import small_en, small_lex, small_zh
 
     names = [name for lang in langs for name in LANGUAGES[lang]]
     models = {f"acoustic/{name}.{kind}" for name in names for kind in ("sat", "basis")}
@@ -73,6 +82,8 @@ def prepare(app, work, langs, bin_dir, jobs=1):
             for task in tasks:
                 task.result()
         for lang in langs:
+            if lang == "en" and (seeds / "en_graph" / small_lex.NAME).is_file():
+                continue
             codec = small_en if lang == "en" else small_zh
             codec.unpack(seeds / f"{lang}_lm", work / "kaldi" / ROOTS[lang], bin_dir)
     (work / ".ready").write_text(" ".join([_key(app), *langs]) + "\n")
