@@ -93,15 +93,15 @@ def _decode(data, vocab):
     return [*tables, (prev.astype(np.uint64), initial)]
 
 
-def pack(root, output, budget=15_000_000):
+def pack(root, output, budget=15_000_000, *, news_stride=1):
     """Prepare from local pinned training text, never from evaluation transcripts."""
     root, output = Path(root), Path(output)
     vocab = lm._vocabulary(root)
-    for year in kaldi_news.SOURCES:
+    for year in kaldi_news.SOURCES if news_stride else ():
         path = kaldi_news.DIRECTORY / f"news.{year}.zh.shuffled.deduped.gz"
         if not path.is_file():
             raise FileNotFoundError(path)
-    tables = lm._counts(kaldi_news._corpus(kaldi_news.DIRECTORY), vocab)
+    tables = lm._counts(kaldi_news._corpus(kaldi_news.DIRECTORY, news_stride=news_stride), vocab)
     header = MAGIC + bytes.fromhex(lm._digest(root / lm.WORDS))
     data = header + _encode(tables, vocab)
     if len(data) > budget:

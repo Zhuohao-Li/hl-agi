@@ -202,6 +202,7 @@ def build(
     syntax_hours=None,
     max_bytes=None,
     single_zh=False,
+    news_stride=1,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -211,6 +212,8 @@ def build(
         raise ValueError(f"--max-bytes must be an integer in [1, {small_run.LIMIT}]")
     if refine_zh and not adapted:
         raise ValueError("--refine-zh requires speaker bases")
+    if type(news_stride) is not int or news_stride < 0:
+        raise ValueError("--news-stride requires a nonnegative integer")
     if english_curvature and not adapted:
         raise ValueError("--english-curvature requires speaker bases")
     if english_grammar == "shared":
@@ -317,7 +320,7 @@ def build(
                             lexicon=lexicon,
                         )
             else:
-                codec.pack(root, assets / "zh_lm", budget=15_000_000)
+                codec.pack(root, assets / "zh_lm", budget=15_000_000, news_stride=news_stride)
         app = Path(tmp) / "model.pyz"
         counts = _write(app, assets, max_bytes=max_bytes)
         app.replace(output)
@@ -424,12 +427,19 @@ if __name__ == "__main__":
     parser.add_argument(
         "--single-zh", action="store_true", help="Decode Mandarin using only the primary model"
     )
+    parser.add_argument(
+        "--news-stride",
+        type=int,
+        default=1,
+        help="Use every Nth news fragment and all AISHELL training sentences. Zero omits news.",
+    )
     args = parser.parse_args()
     sizes = build(
         args.output,
         args.english_bytes,
         max_bytes=args.max_bytes,
         single_zh=args.single_zh,
+        news_stride=args.news_stride,
         adapted=not args.no_basis,
         lexicon=args.lexicon,
         mmi=args.mmi,

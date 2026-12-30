@@ -49,7 +49,7 @@ def test_pack_budget_vocabulary_and_standalone_restore(tmp_path, monkeypatch):
         path.write_text("".join(f"{w} {i}\n" for w, i in VOCAB.items()))
     (root / small.lm.OLD / "G.fst").write_bytes(b"dense")
     monkeypatch.setattr(small.kaldi_news, "SOURCES", {})
-    monkeypatch.setattr(small.kaldi_news, "_corpus", lambda _: ROWS)
+    monkeypatch.setattr(small.kaldi_news, "_corpus", lambda _, **kw: ROWS)
     out = tmp_path / "packed"
     with pytest.raises(ValueError, match="needs"):
         small.pack(root, out, budget=1)

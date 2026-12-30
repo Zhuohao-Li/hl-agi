@@ -20,6 +20,16 @@ def corpus(tmp_path, monkeypatch):
     return tmp_path
 
 
+def test_subsample_only_news_and_skip_archives_at_stride_zero(corpus, monkeypatch):
+    assert list(news._corpus(corpus, news_stride=2)) == ["甲乙", "乙丁", "甲乙丙", "二零一二年"]
+    assert list(news._corpus(corpus, news_stride=3)) == ["甲乙", "乙丁", "甲乙丙丁"]
+    monkeypatch.setattr(news, "_archive", lambda *a: pytest.fail("Unexpected news access"))
+    assert list(news._corpus(corpus, news_stride=0)) == ["甲乙", "乙丁"]
+    for bad in (True, -1, 1.1):
+        with pytest.raises(ValueError, match="news stride"):
+            list(news._corpus(corpus, news_stride=bad))
+
+
 def test_build_once_and_keep_sentence_boundaries(corpus, monkeypatch):
     assert list(news._corpus(corpus)) == ["甲乙", "乙丁", "甲乙丙", "甲乙丙丁", "二零一二年"]
     path = news.build(corpus)

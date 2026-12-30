@@ -46,16 +46,25 @@ def _archive(year, digest, folder):
     return path
 
 
-def _corpus(folder):
-    for text in mandarin_text.sentences():
+def _corpus(folder, *, news_stride=1):
+    """Count positions across the entire corpus, subsampling only news fragments."""
+    if type(news_stride) is not int or news_stride < 0:
+        raise ValueError("Expected a nonnegative news stride")
+    sentences = mandarin_text.sentences()
+    position = len(sentences)
+    for text in sentences:
         yield "".join(tokens(text, "zh"))
+    if not news_stride:
+        return
     digits = str.maketrans("0123456789", "零一二三四五六七八九")
     for year, digest in SOURCES.items():
         archive = _archive(year, digest, folder)
         with gzip.open(archive, "rt", encoding="utf-8") as stream:
             for line in stream:
                 for phrase in re.findall("[一-鿿0-9]{3,}", line):
-                    yield phrase.translate(digits)
+                    if position % news_stride == 0:
+                        yield phrase.translate(digits)
+                    position += 1
 
 
 def _grams(texts):
