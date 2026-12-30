@@ -10,15 +10,17 @@ from experiments.asr import small_en as lm
 from experiments.asr.test_small_en import WORDS, table
 
 
-def test_predictive_rebuild_from_bytes_only(tmp_path):
+@pytest.mark.parametrize("half_nat", [False, True])
+def test_predictive_rebuild_from_bytes_only(tmp_path, half_nat):
     source = table(tmp_path)
-    path = lm.pack(source, tmp_path / "packed", 20000, predictive=True)
+    options = {"half_nat": True} if half_nat else {"predictive": True}
+    path = lm.pack(source, tmp_path / "packed", 20000, **options)
     packed = path.read_bytes()
     assert packed[:4] == b"EN4D"
-    repeated = lm.pack(source, tmp_path / "another", len(packed), predictive=True)
+    repeated = lm.pack(source, tmp_path / "another", len(packed), **options)
     assert repeated.read_bytes() == packed
     with pytest.raises(ValueError, match="budget"):
-        lm.pack(source, tmp_path / "tiny", 1, predictive=True)
+        lm.pack(source, tmp_path / "tiny", 1, **options)
     source.rename(tmp_path / "not-available")
     books = tmp_path / "work/data/lang_books"
     books.mkdir(parents=True)
@@ -27,11 +29,12 @@ def test_predictive_rebuild_from_bytes_only(tmp_path):
     _, states, offsets = lm._read(raw / "G.carpa")
     _, ids, prob, child = lm._children(states, offsets[[2, 4]])
     assert ids.tolist() == [2, 5, 2]
-    np.testing.assert_allclose(prob, [-2, -1, -1.25], rtol=0, atol=0.125)
+    np.testing.assert_allclose(prob, [-2, -1, -1 if half_nat else -1.25], rtol=0, atol=0.125)
+    assert states[offsets[4] + 1].view("f4") == -0.25
     _, _, _, child = lm._children(states, child)
     _, ids, prob, _ = lm._children(states, child)
     assert ids.tolist() == [5]
-    np.testing.assert_allclose(prob, [-0.75], rtol=0, atol=0.125)
+    np.testing.assert_allclose(prob, [-1 if half_nat else -0.75], rtol=0, atol=0.125)
 
 
 def test_priority_keeps_history_under_single_arc_budget(tmp_path):

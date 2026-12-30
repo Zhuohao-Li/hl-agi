@@ -126,9 +126,14 @@ def _visit_adjustment(states, address, bow, freq, weight):
     return np.where(n > 0, weight * (proxy - freq), 0)
 
 
-def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False, predictive=False):
+def _encode_lm(
+    info, states, address, limit, *, coverage=False, entropy=False, predictive=False, half_nat=False
+):
+    predictive = predictive or half_nat
     coverage = coverage or predictive
     entropy = entropy or predictive
+    # Unigrams and backoffs retain the legacy quarter-log step.
+    q = 2 if half_nat else 4
     bos, eos = _INFO.unpack(info)[1:4:2]
     uni = np.where(address >= 0, states[address], 0).view("f4")
     words = np.flatnonzero(address >= 0).astype("u2")
@@ -144,6 +149,10 @@ def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False, p
     fractions = (0.34, 0.40, 0.26) if coverage else (0.36, 0.33, 0.31)
     if predictive:
         fractions = (12 / 39, 15 / 39, 12 / 39)
+    if half_nat:
+        # Coarser likelihoods buy more distinct continuations per byte.
+        # Use some of that extra capacity for middle-order histories.
+        fractions = (58 / 189, 75 / 189, 56 / 189)
     for order, fraction in enumerate(fractions, 2):
         owner, ids, prob, child = _children(states, address)
         if not len(ids):
@@ -232,7 +241,7 @@ def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False, p
             # A retained leaf has no state in the decoder, hence zero backoff.
             bow[count == 0] = 0
             bow = np.rint(4 * bow) / 4
-            kept_prob = np.rint(4 * kept_prob) / 4
+            kept_prob = np.rint(q * kept_prob) / q
         if entropy:
             levels.append((rank[ids[keep]], kept_prob, count, bow))
         else:
@@ -261,11 +270,20 @@ def _encode_lm(info, states, address, limit, *, coverage=False, entropy=False, p
         del indexes, shorter, suffix
         # Short streams otherwise spend a disproportionate number of bytes
         # initializing independent entropy states for each field.
-        blob += small_en_entropy.encode_body(levels, ranked, compact=limit < 3_000_000)
+        blob += small_en_entropy.encode_body(levels, ranked, q=q, compact=limit < 3_000_000)
     return blob
 
 
-def pack(root, output, budget=47_500_000, *, coverage=False, entropy=False, predictive=False):
+def pack(
+    root,
+    output,
+    budget=47_500_000,
+    *,
+    coverage=False,
+    entropy=False,
+    predictive=False,
+    half_nat=False,
+):
     """Optionally account for the number of followers when selecting phrases."""
     folder = Path(root) / "data/lang_fourgram"
     digest = hashlib.sha256((folder / "words.txt").read_bytes()).digest()
@@ -278,12 +296,21 @@ def pack(root, output, budget=47_500_000, *, coverage=False, entropy=False, pred
         # The 34 MB setting keeps exactly the same phrase capacity as 46.6 MB in EN4B.
         version = b"EN4D"
         limit = budget * 2845 // 3400
-    if predictive:
+    if predictive or half_nat:
         version = b"EN4D"
         # Fixed vocabulary and suffix costs occupy more of the smallest files.
         limit = budget * 13 // 20 if budget <= 3_000_000 else budget * 39 // 48
+        if half_nat:
+            limit = budget * 189 // 202
     while limit > 0:
-        body = _encode_lm(*model, limit, coverage=coverage, entropy=entropy, predictive=predictive)
+        body = _encode_lm(
+            *model,
+            limit,
+            coverage=coverage,
+            entropy=entropy,
+            predictive=predictive,
+            half_nat=half_nat,
+        )
         payload = version + digest + body
         if len(payload) <= budget:
             Path(output).mkdir(parents=True, exist_ok=True)

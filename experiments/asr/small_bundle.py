@@ -184,6 +184,7 @@ def build(
     english_entropy=False,
     english_grammar=None,
     english_predictive=False,
+    english_half_nat=False,
     english_step=None,
     english_codec="relative",
     english_si_step=None,
@@ -291,6 +292,7 @@ def build(
                     coverage=True,
                     entropy=english_entropy,
                     predictive=english_predictive,
+                    half_nat=english_half_nat,
                 )
                 if lexicon is not None:
                     small_lex.pack(
@@ -403,6 +405,11 @@ if __name__ == "__main__":
         "--english-entropy", action="store_true", help="Encode conditional word ranks and costs"
     )
     parser.add_argument(
+        "--english-half-nat",
+        action="store_true",
+        help="Use half-nat conditional costs to retain more English phrases (implies predictive)",
+    )
+    parser.add_argument(
         "--english-predictive",
         action="store_true",
         help="Reserve useful word histories and predict with quantized suffixes (implies entropy)",
@@ -450,6 +457,7 @@ if __name__ == "__main__":
         english_entropy=args.english_entropy,
         english_grammar=args.english_grammar,
         english_predictive=args.english_predictive,
+        english_half_nat=args.english_half_nat,
         english_step=args.english_step,
         english_codec=args.english_codec,
         english_si_step=args.english_si_step,
