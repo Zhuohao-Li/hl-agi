@@ -23,6 +23,10 @@
 | [英文 validation](kaldi-scale-validation.csv) | 36 句 | 697 词 | 153 | 143 | 131 | **106 · 15.21%** |
 | [普通话 check](kaldi-scale-check.csv) | 40 句 | 590 字 | 171 | 167 | 147 | **138 · 23.39%** |
 | [英文 check](kaldi-scale-check.csv) | 40 句 | 867 词 | 198 | 189 | 176 | **153 · 17.65%** |
+| 普通话 holdout + fresh | 200 句 | 2,908 字 | 927 · 31.88% | 889 | **812 · 27.92%** | 816 · 28.06% |
+| 英文 holdout + fresh | 200 句 | 4,086 词 | 937 · 22.93% | 902 | 855 · 20.93% | **740 · 18.11%** |
+
+在[第一批](kaldi-scale-holdout.csv)和[第二批](kaldi-scale-fresh.csv)中，按自然说话人汇总扩容和重排的联合效果，英文 37 人改善、3 人退化，普通话 17 人改善、1 人持平、2 人退化。普通话的新规则在第一批少错 5 字，在第二批多错 9 字，合计比仅扩容多错 4 字。两批测试沿用最初冻结的规则，不按测试结果替换某一批的参数。
 
 表中整数为编辑次数。`check` 已在上一轮使用过，[回归测试](test_kaldi_paired_scores.py)要求旧方案在每条录音上的错误数与上一版完全一致。另有各 80 句的 [blind](kaldi_blind.py) 保留作最终复核。新旧测试录音的 ID 和 PCM 摘要不同，但共享原测试集中的说话人。两批训练与官方评测的录音及说话人均无交集。所有样本量都小于完整官方测试集。
 
@@ -45,10 +49,10 @@ uv run --with pyarrow==19.0.1 python -m experiments.asr.aishell_more
 for lang in en zh; do
   .venv/bin/python -m experiments.asr.kaldi_scale_decode "$lang" seed validation
   .venv/bin/python -m experiments.asr.kaldi_expand "$lang" all --nj 9
-  .venv/bin/python -m experiments.asr.kaldi_scale_decode "$lang" scale dev validation check
+  .venv/bin/python -m experiments.asr.kaldi_scale_decode "$lang" scale dev validation check holdout fresh
 done
 mkdir -p runs
-for split in dev validation check; do
+for split in dev validation check holdout fresh; do
   for root in .cache/kaldi/en .cache/kaldi/scale/en; do
     .venv/bin/python -m experiments.asr.kaldi_full --root "$root" --split "$split"
   done
