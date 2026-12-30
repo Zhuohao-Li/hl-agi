@@ -192,11 +192,20 @@ def test_isolated_info_and_bad_wav_without_original_repo(tmp_path):
     assert result.returncode and "WAV" in result.stderr and "ModuleNotFound" not in result.stderr
 
 
-def test_build_both_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd):
+@pytest.mark.parametrize("single", [False, True])
+def test_build_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd, single):
     from experiments.asr import small_en, small_zh
 
     app = tmp_path / "small.pyz"
-    small_bundle._write(app, _assets(tmp_path / "assets"))
+    assets = _assets(tmp_path / "assets")
+    if single:
+        (assets / "zh_graph/single").touch()
+        small_bundle._write(app, assets)
+        with pytest.raises(ValueError, match="Conflicting"):
+            small_run.prepare(app, tmp_path / "bad", ["zh"], tmp_path)
+        (assets / "acoustic/tree.basis").unlink()
+        (assets / "acoustic/tree.sat").unlink()
+    small_bundle._write(app, assets)
     workspace = tmp_path / "work"
     seen = []
 
@@ -210,7 +219,7 @@ def test_build_both_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd):
         seen.append(name)
 
     def lm(source, root, bin_dir):
-        assert seen == ["zh", "tree"]
+        assert seen == (["zh"] if single else ["zh", "tree"])
         assert root == workspace / "kaldi/context/zh"
         assert (source / "table").read_bytes() == b"zh_lm/table"
         assert not (source.parent / "en_lm").exists()
@@ -224,7 +233,8 @@ def test_build_both_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd):
         small_run.prepare(app, workspace, ["zh"], tmp_path)
 
     def wav(lang, file, *, base, lm, system):
-        assert (lang, base, lm, system) == ("zh", workspace / "kaldi", "blend", "context")
+        expected = "charlm" if single else "blend"
+        assert (lang, base, lm, system) == ("zh", workspace / "kaldi", expected, "context")
         os.write(1, b"Kaldi diagnostic\n")
         return file.stem
 
@@ -492,3 +502,10 @@ def test_mandarin_grid_uses_original_tree_and_verified_context_export(tmp_path, 
         small_bundle.build(app, 100, english_step=24, mandarin_si_step=40)
     with pytest.raises(ValueError, match="mandarin quantization step"):
         small_bundle.build(app, 100, mandarin_step=True)
+
+    monkeypatch.setattr(small_graph, "pack", lambda root, graph: graph.mkdir())
+    small_bundle.build(app, 100, adapted=False, single_zh=True)
+    with ZipFile(app) as archive:
+        assert "zh_graph/single" in archive.namelist()
+        assert "acoustic/zh.sat" in archive.namelist()
+        assert not any(name.startswith("acoustic/tree.") for name in archive.namelist())

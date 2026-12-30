@@ -71,7 +71,6 @@ def prepare(app, work, langs, bin_dir, jobs=1):
     from . import small_en, small_graph_storage, small_lex, small_storage, small_zh
 
     names = [name for lang in langs for name in LANGUAGES[lang]]
-    models = {f"acoustic/{name}.{kind}" for name in names for kind in ("sat", "basis")}
     work.mkdir(parents=True)
     with TemporaryDirectory(dir=work) as tmp:
         seeds = Path(tmp)
@@ -80,7 +79,14 @@ def prepare(app, work, langs, bin_dir, jobs=1):
         with app.open("rb") as stream, ZipFile(stream) as archive:
             stream.seek(0)
             key = hashlib.file_digest(stream, "sha256").hexdigest()
-            for item in archive.namelist():
+            members = archive.namelist()
+            single = "zh" in langs and "zh_graph/single" in members
+            if single:
+                if any(name.startswith("acoustic/tree.") for name in members):
+                    raise ValueError("Conflicting Mandarin model selection")
+                names.remove("tree")
+            models = {f"acoustic/{name}.{kind}" for name in names for kind in ("sat", "basis")}
+            for item in members:
                 if item.startswith("recipes/"):
                     path = Path(archive.extract(item, work))
                     if "/wsj/s5/" in item:
@@ -102,7 +108,8 @@ def prepare(app, work, langs, bin_dir, jobs=1):
                 continue
             codec = small_en if lang == "en" else small_zh
             codec.unpack(seeds / f"{lang}_lm", work / "kaldi" / ROOTS[lang], bin_dir)
-    (work / ".ready").write_text(" ".join([key, *langs]) + "\n")
+    flags = ["single-zh"] if single else []
+    (work / ".ready").write_text(" ".join([key, *langs, *flags]) + "\n")
 
 
 def listen(app, work, lang, wavs, *, same_speaker=False):
@@ -112,11 +119,9 @@ def listen(app, work, lang, wavs, *, same_speaker=False):
     if lang not in langs or key != _key(app):
         raise ValueError("Wrong package or language in this workspace")
     lm, system = ("compact", "deep") if lang == "en" else ("blend", "context")
+    if lang == "zh" and ("single-zh" in langs or (same_speaker and len(wavs) > 1)):
+        lm = "charlm"
     if same_speaker:
-        # Pooling sufficient speech supports the main model's full transform.
-        # Keep the auxiliary model for short, independently adapted utterances.
-        if lang == "zh" and len(wavs) > 1:
-            lm = "charlm"
         with kaldi_listen.diagnostics():
             texts = kaldi_listen.transcribe_batch(
                 lang, wavs, base=work / "kaldi", system=system, lm=lm

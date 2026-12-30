@@ -172,6 +172,7 @@ def build(
     english_previous=False,
     syntax_hours=None,
     max_bytes=None,
+    single_zh=False,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -216,6 +217,8 @@ def build(
         (assets / "acoustic").mkdir()
         fits = {"en": mmi, "zh": mmi_zh}
         for name in small_run.ROOTS:
+            if name == "tree" and single_zh:
+                continue
             sat, _ = _sat_paths(name, clean460)
             precision = settings["en" if name == "en" else "zh"]
             data = _acoustic(name, sat, fits.get(name), precision)
@@ -225,6 +228,8 @@ def build(
         for lang, codec in (("zh", small_zh), ("en", small_en)):
             root = BASE / small_run.ROOTS[lang]
             small_graph.pack(root, assets / f"{lang}_graph")
+            if lang == "zh" and single_zh:
+                (assets / "zh_graph/single").touch()
             if lang == "zh" and refine_zh:
                 (assets / "zh_graph/refine").touch()
             if lang == "en":
@@ -349,11 +354,15 @@ if __name__ == "__main__":
         action="store_true",
         help="Use more rare-word pairs, trigrams and alternate pronunciations (implies --word-pairs)",
     )
+    parser.add_argument(
+        "--single-zh", action="store_true", help="Decode Mandarin using only the primary model"
+    )
     args = parser.parse_args()
     sizes = build(
         args.output,
         args.english_bytes,
         max_bytes=args.max_bytes,
+        single_zh=args.single_zh,
         adapted=not args.no_basis,
         lexicon=args.lexicon,
         mmi=args.mmi,
