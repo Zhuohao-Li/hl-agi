@@ -156,9 +156,14 @@ def _correction(x, pred, weights, counts, step, *, axes=None):
     return result if decode else (codes, axes)
 
 
-def pack(sat, step=185, correction=420, *, full_shrink=False):
+def pack(sat, step=185, correction=420, *, full_shrink=False, gaussians=None):
     """Encode a topology-compatible GMM pair from a local exp/sat directory."""
-    sat, header, raw, first_w, second_w, first, second = c._load(sat)
+    model = c._load(sat)
+    if gaussians is not None:
+        from . import small_merge
+
+        model = small_merge.merge(model, gaussians)
+    sat, header, raw, first_w, second_w, first, second = model
     counts = np.frombuffer(raw, "u1,<i4")["f1"].astype("i4")
     base._validate(step, correction, counts)
     w = np.frombuffer(first_w + second_w, "<f4").reshape(2, -1)

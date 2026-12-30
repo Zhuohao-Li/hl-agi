@@ -233,7 +233,7 @@ def _precision(language, step, si_step, bits, codec):
     return codec, step, si_step or 2 * step, bits
 
 
-def _acoustic(name, sat, fit, precision):
+def _acoustic(name, sat, fit, precision, *, gaussians=None):
     if fit is not None:
         from . import small_mmi
 
@@ -248,7 +248,9 @@ def _acoustic(name, sat, fit, precision):
     if codec in ("lattice", "wiener"):
         from . import small_lattice
 
-        return small_lattice.pack(sat, step, si_step, full_shrink=codec == "wiener")
+        return small_lattice.pack(
+            sat, step, si_step, full_shrink=codec == "wiener", gaussians=gaussians
+        )
     if codec == "centroid":
         from . import small_centroids
 
@@ -281,6 +283,7 @@ def build(
     english_cascade=False,
     english_step=None,
     english_codec="relative",
+    english_gaussians=None,
     english_si_step=None,
     english_weight_bits=None,
     mandarin_step=None,
@@ -352,6 +355,14 @@ def build(
         calibration not in ("single", "fast") or lexicon is None or not adapted
     ):
         raise ValueError("English calibration requires an expanded lexicon and speaker bases")
+    if english_gaussians is not None and (
+        type(english_gaussians) is not int
+        or english_gaussians < 1
+        or english_codec not in ("lattice", "wiener")
+    ):
+        raise ValueError(
+            "--english-gaussians requires a positive count and a lattice or wiener codec"
+        )
     settings = {
         "en": _precision(
             "english", english_step, english_si_step, english_weight_bits, english_codec
@@ -377,7 +388,13 @@ def build(
                 continue
             sat, _ = _sat_paths(name, clean460)
             precision = settings["en" if name == "en" else "zh"]
-            data = _acoustic(name, sat, fits.get(name), precision)
+            data = _acoustic(
+                name,
+                sat,
+                fits.get(name),
+                precision,
+                gaussians=english_gaussians if name == "en" else None,
+            )
             (assets / "acoustic" / f"{name}.sat").write_bytes(data)
             if adapted:
                 _pack_speaker(assets, name, clean460=clean460, english_curvature=english_curvature)
@@ -528,6 +545,11 @@ if __name__ == "__main__":
             help="Round common mixture weights",
         )
     parser.add_argument(
+        "--english-gaussians",
+        type=int,
+        help="Merge similar English components in both acoustic models before lattice coding",
+    )
+    parser.add_argument(
         "--english-guide",
         action="store_true",
         help="Reuse word classes during first-pass English search",
@@ -620,6 +642,7 @@ if __name__ == "__main__":
         english_cascade=args.english_cascade,
         english_step=args.english_step,
         english_codec=args.english_codec,
+        english_gaussians=args.english_gaussians,
         english_si_step=args.english_si_step,
         english_weight_bits=args.english_weight_bits,
         mandarin_step=args.mandarin_step,
