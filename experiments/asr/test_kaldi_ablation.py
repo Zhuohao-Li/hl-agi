@@ -37,9 +37,10 @@ def test_same_confirmation_recordings_and_references(lang, expected):
 
 
 @pytest.mark.parametrize(
-    "lang,counts",
+    "system,lang,counts",
     [
         (
+            "wide",
             "en",
             {
                 "full18": 466,
@@ -49,18 +50,19 @@ def test_same_confirmation_recordings_and_references(lang, expected):
                 "single": 366,
             },
         ),
-        ("zh", {"scaled": 349, "gate": 362, "fourgram": 302, "blend": 267}),
+        ("wide", "zh", {"scaled": 349, "gate": 362, "fourgram": 302, "blend": 267}),
+        ("corpus", "zh", {"scaled": 332, "gate": 323, "fourgram": 274, "blend": 248}),
     ],
 )
-def test_wider_models_have_exactly_the_same_utterances(lang, counts):
-    def read(system):
-        with Path(__file__).with_name(f"kaldi-{system}-{lang}-confirm.csv").open() as f:
+def test_wider_models_have_exactly_the_same_utterances(system, lang, counts):
+    def read(name):
+        with Path(__file__).with_name(f"kaldi-{name}-{lang}-confirm.csv").open() as f:
             return list(csv.DictReader(f))
 
-    tree, wide = read("tree"), read("wide")
-    assert len(wide) == len(tree)
-    for x, y in zip(tree, wide, strict=True):
+    tree, rows = read("tree"), read(system)
+    assert len(rows) == len(tree)
+    for x, y in zip(tree, rows, strict=True):
         for key in ("id", "reference", "lang", "split"):
             assert x[key] == y[key]
     for column, expected in counts.items():
-        assert sum(int(r[column]) for r in wide) == expected
+        assert sum(int(r[column]) for r in rows) == expected
