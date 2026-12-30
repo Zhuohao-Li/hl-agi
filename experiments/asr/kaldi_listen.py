@@ -44,6 +44,7 @@ _MODES = {
         "gated",
         "news",
         "charlm",
+        "blend",
     ),
 }
 
@@ -94,8 +95,17 @@ def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None):
     _stage(work, source, wav, "direct")
     kaldi_recipe.features(work, lang, "listen", 1)
     kaldi_decode.decode(work, "sat", "direct", "listen", sat=True)
-    if mode == "charlm":
+    if mode in ("charlm", "blend"):
         (work / kaldi_charlm.OLD).symlink_to((source / kaldi_charlm.OLD).resolve(strict=True))
+        if mode == "blend":
+            tree = source.parent.parent / "tree/zh"
+            other = work.parent / "tree"
+            _stage(other, tree, wav, "direct")
+            (other / kaldi_charlm.OLD).symlink_to((tree / kaldi_charlm.OLD).resolve(strict=True))
+            for part in ("data/listen/feats.scp", "data/listen/cmvn.scp"):
+                (other / part).symlink_to((work / part).resolve(strict=True))
+            kaldi_decode.decode(other, "sat", "direct", "listen", sat=True)
+            return kaldi_charlm.blend(work, other, "listen")
         return kaldi_charlm.predict(work, "listen")
     if mode == "gated":
         return kaldi_gate.predict(work, "listen")
@@ -164,6 +174,7 @@ def transcribe(
         raise ValueError(f"Unsupported language and recognizer combination {lang!r}, {lm!r}")
     selectable = {
         "charlm": kaldi_mandarin.SYSTEMS,
+        "blend": ("wide", "corpus"),
         "expanded": ("scale", "wide", "deep"),
         "fourgram": ("tree", "scale", "wide", "deep"),
     }
@@ -187,8 +198,9 @@ def transcribe(
             if system == "tree":
                 source = Path(base) / "tree/en"
             rows = _ensemble(work, source, lang, wav, mode=lm, voxforge=Path(base) / "voxforge")
-        elif lm in ("scaled", "gated", "news", "charlm"):
-            source = Path(base) / (system or kaldi_scaled.SYSTEM[lang]) / lang
+        elif lm in ("scaled", "gated", "news", "charlm", "blend"):
+            default = "wide" if lm == "blend" else kaldi_scaled.SYSTEM[lang]
+            source = Path(base) / (system or default) / lang
             rows = _ensemble(work, source, lang, wav, mode=lm)
         elif lm == "ensemble":
             rows = _ensemble(work, Path(base) / lang, lang, wav)
@@ -218,7 +230,7 @@ def main():
     parser.add_argument("lang", choices=("zh", "en"))
     parser.add_argument("wav", type=Path)
     parser.add_argument("--base", type=Path, default=BASE)
-    parser.add_argument("--system", help="Acoustic fit for charlm, expanded or fourgram")
+    parser.add_argument("--system", help="Acoustic fit for charlm, blend, expanded or fourgram")
     parser.add_argument(
         "--lm",
         choices=sorted(set().union(*_MODES.values())),

@@ -319,3 +319,32 @@ def test_english_fourgram_stages_the_right_vocabulary(tmp_path, monkeypatch, sys
     wav = _wav(tmp_path / "english.wav")
     assert demo.transcribe("en", wav, base=tmp_path, lm="fourgram", system=system) == "test"
     assert calls == [("listen", True)]
+
+
+def test_mandarin_blend_shares_only_current_clip_features(tmp_path, monkeypatch):
+    for system in ("tree", "wide"):
+        _recipe(tmp_path / system / "zh", "direct")
+    calls = []
+
+    def features(work, *args):
+        calls.append(work)
+        for name in ("feats.scp", "cmvn.scp"):
+            (work / "data/listen" / name).touch()
+
+    def blend(main, other, split):
+        assert calls == [main]
+        for name in ("feats.scp", "cmvn.scp"):
+            assert (main / "data/listen" / name).samefile(other / "data/listen" / name)
+        for folder, kind in ((main, "wide"), (other, "tree")):
+            assert (
+                folder / "exp/sat/final.mdl"
+            ).resolve() == tmp_path / kind / "zh/exp/sat/final.mdl"
+            assert not (folder / "data/listen/text").exists()
+        return {demo._UTT: ["早", "上", "好"]}
+
+    monkeypatch.setattr(demo.kaldi_recipe, "features", features)
+    monkeypatch.setattr(demo.kaldi_decode, "decode", lambda *a, **kw: None)
+    monkeypatch.setattr(demo.kaldi_charlm, "blend", blend)
+    wav = _wav(tmp_path / "current.wav")
+    assert demo.transcribe("zh", wav, base=tmp_path, lm="blend") == "早上好"
+    assert not calls[0].exists()
