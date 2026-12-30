@@ -1,4 +1,5 @@
 import csv
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,18 @@ def test_mandarin_refinement_keeps_both_development_samples_separate():
         for original, replay in zip(csv.DictReader(stream), confirm, strict=True):
             for key in ("id", "reference", "isolated", "isolated_length"):
                 assert original[key] == replay[key]
+
+
+def test_short_word_rule_did_not_transfer_to_fresh_readings():
+    directory = Path(__file__).parent
+    with (directory / "short-words-en.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    ids = {r["id"] for r in rows}
+    assert len(ids) == len(rows) == 240
+    assert list(Counter(s.split("-")[0] for s in ids).values()) == [6] * 40
+    for filename in ("mmi4-confirm-en.csv", "kaldi-scale-validation.csv"):
+        with (directory / filename).open() as stream:
+            assert ids.isdisjoint(r["id"] for r in csv.DictReader(stream))
+    assert sum(int(r["changed"]) for r in rows) == 39
+    assert all(r["changed"] == "1" or r["original"] == r["short_words"] for r in rows)
+    assert impact(rows, "en", "original", "short_words")[:4] == (5407, 503, 504, (8, 25, 7))
