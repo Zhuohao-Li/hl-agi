@@ -13,7 +13,7 @@ from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import kaldi_books, kaldi_large
+from . import kaldi_books, kaldi_fusion, kaldi_large
 from .speech import CACHE
 
 FOURGRAM = CACHE / "full_lm/4-gram.arpa.gz"
@@ -26,6 +26,14 @@ def english_root(base, system):
     if system not in ("scale", "wide", "deep"):
         raise ValueError("Unknown English acoustic system")
     return Path(base) / "variants/en" / ("" if system == "scale" else system) / "expand"
+
+
+def single(root, split):
+    """Read the four-gram SAT lattice without auxiliary models or extra speakers."""
+    # Use the exact same archive conversion and cost scaling as the matched trials.
+    root = Path(root).resolve()
+    with kaldi_fusion.session(root, split) as engine:
+        return engine.blend({kaldi_fusion.Source(root, "fourgram", 15): 1})
 
 
 # Source checksums published at https://www.openslr.org/resources/11/checksum.md5

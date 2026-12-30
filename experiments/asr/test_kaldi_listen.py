@@ -348,3 +348,23 @@ def test_mandarin_blend_shares_only_current_clip_features(tmp_path, monkeypatch)
     wav = _wav(tmp_path / "current.wav")
     assert demo.transcribe("zh", wav, base=tmp_path, lm="blend") == "早上好"
     assert not calls[0].exists()
+
+
+def test_english_single_path_does_not_require_voxforge(tmp_path, monkeypatch):
+    source = tmp_path / "variants/en/wide/expand"
+    _recipe(source, "direct")
+    lm = source / "data/lang_fourgram"
+    lm.mkdir()
+    (lm / "words.txt").write_text("<eps> 0\nhello 1\n")
+    monkeypatch.setattr(demo.kaldi_recipe, "features", lambda *a: None)
+    monkeypatch.setattr(demo.kaldi_decode, "decode", lambda *a, **kw: None)
+    monkeypatch.setattr(demo.kaldi_full, "rescore", lambda *a, **kw: None)
+
+    def read(self, sources):
+        assert self.split == "listen"
+        assert sources == {demo.kaldi_fusion.Source(self.root, "fourgram", 15): 1}
+        return {demo._UTT: ["hello"]}
+
+    monkeypatch.setattr(demo.kaldi_fusion._Session, "blend", read)
+    wav = _wav(tmp_path / "new.wav")
+    assert demo.transcribe("en", wav, base=tmp_path, lm="single") == "hello"

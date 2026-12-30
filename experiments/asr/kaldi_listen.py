@@ -32,7 +32,7 @@ from .kaldi_setup import BASE
 
 _UTT = "speaker-000001"
 _MODES = {
-    "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled", "expanded", "fourgram"),
+    "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled", "expanded", "fourgram", "single"),
     "zh": (
         "lm3",
         "words",
@@ -118,11 +118,13 @@ def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None):
     if scaled and lang == "zh":
         return kaldi_scaled.predict(work, "listen", lang)
     if lang == "en":
-        target = "fourgram" if mode == "fourgram" else "full" if scaled else "large"
+        target = "fourgram" if mode in ("fourgram", "single") else "full" if scaled else "large"
         for part in ("data/lang_books", f"data/lang_{target}"):
             (work / part).symlink_to((source / part).resolve(strict=True))
-        if mode == "fourgram":
+        if target == "fourgram":
             kaldi_full.rescore(work, "listen", fourgram=True)
+            if mode == "single":
+                return kaldi_full.single(work, "listen")
         else:
             (kaldi_full if scaled else kaldi_large).rescore(work, "listen")
         voxforge = voxforge or source.parent / "voxforge"
@@ -177,6 +179,7 @@ def transcribe(
         "blend": ("wide", "corpus"),
         "expanded": ("scale", "wide", "deep"),
         "fourgram": ("tree", "scale", "wide", "deep"),
+        "single": ("wide", "deep"),
     }
     if system is not None and system not in selectable.get(lm, ()):
         raise ValueError("Unsupported acoustic model for this recognizer")
@@ -192,8 +195,10 @@ def transcribe(
     _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
-        if lm in ("expanded", "fourgram"):
-            source = kaldi_full.english_root(base, system or "scale")
+        if lm in ("expanded", "fourgram", "single"):
+            source = kaldi_full.english_root(
+                base, system or ("wide" if lm == "single" else "scale")
+            )
             rows = _ensemble(work, source, lang, wav, mode=lm, voxforge=Path(base) / "voxforge")
         elif lm in ("scaled", "gated", "news", "charlm", "blend"):
             default = "wide" if lm == "blend" else kaldi_scaled.SYSTEM[lang]
@@ -227,7 +232,9 @@ def main():
     parser.add_argument("lang", choices=("zh", "en"))
     parser.add_argument("wav", type=Path)
     parser.add_argument("--base", type=Path, default=BASE)
-    parser.add_argument("--system", help="Acoustic fit for charlm, blend, expanded or fourgram")
+    parser.add_argument(
+        "--system", help="Acoustic fit for charlm, blend, expanded, fourgram or single"
+    )
     parser.add_argument(
         "--lm",
         choices=sorted(set().union(*_MODES.values())),
