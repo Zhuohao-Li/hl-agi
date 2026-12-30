@@ -178,3 +178,31 @@ def test_offline_session_has_own_statistics_and_cannot_replay_as_isolated(tmp_pa
     (work / "session/spk2utt").write_text("session-0001 a\n")
     with pytest.raises(ValueError, match="Changed session"):
         bench.recognize(base, lang, split, work, nj=1, sessions=True, stage="score")
+
+
+def test_first_pass_checksums_and_basis_invalidation(tmp_path, monkeypatch):
+    base, lang, split, old = setup(tmp_path, "en", monkeypatch)
+    bench.recognize(base, lang, split, old, nj=1, stage="decode")
+    basis = base / bench.PRIMARY[lang] / "exp/sat/graph_direct/basis.mat"
+    basis.write_bytes(b"directions")
+    work = tmp_path / "basis"
+
+    def adapt(root, model, graph, split, **options):
+        assert options == {"nj": 1, "sat": True, "basis": True, "first_pass": True}
+        path = root / "exp/sat/decode_direct_confirm"
+        assert path.with_suffix(".si").samefile(old / "primary/exp/sat/decode_direct_confirm.si")
+        path.mkdir()
+        for name in ("lat.1.gz", "num_jobs", "trans.1"):
+            (path / name).write_text("1\n")
+
+    monkeypatch.setattr(bench.kaldi_decode, "decode", adapt)
+    bench.recognize(base, lang, split, work, nj=1, first_pass=old, stage="decode")
+    basis.write_bytes(b"new")
+    with pytest.raises(ValueError, match="Changed"):
+        bench.recognize(base, lang, split, work, nj=1, stage="score")
+    (old / "primary/exp/sat/decode_direct_confirm.si/lat.1.gz").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="lattice mismatch"):
+        bench.recognize(base, lang, split, tmp_path / "bad", nj=1, first_pass=old, stage="decode")
+    (basis.parent / "HCLG.fst").write_bytes(b"other")
+    with pytest.raises(ValueError, match="feature mismatch"):
+        bench.recognize(base, lang, split, tmp_path / "bad2", nj=1, first_pass=old, stage="decode")

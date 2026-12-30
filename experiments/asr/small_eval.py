@@ -147,7 +147,37 @@ def _session_data(model, source, lang, work, *, reuse):
     return target
 
 
-def recognize(base, lang, split, work, *, blend=False, nj=8, stage="both", sessions=False):
+def _reuse_first_pass(previous, work, role, record):
+    """Permit a new adaptation pass only over matching, intact first-pass lattices."""
+    old = json.loads((previous / "decode.json").read_text())
+    if any(old.get(k) != record.get(k) for k in ("lang", "split", "nj", "protocol")):
+        raise ValueError("Incompatible first pass")
+    for key, digest in record["files"].items():
+        if old["files"].get(key) != digest:
+            raise ValueError("First-pass model or feature mismatch")
+    folder = Path(role) / "exp/sat" / f"decode_direct_{record['split']}.si"
+    if int((previous / folder / "num_jobs").read_text()) != record["nj"]:
+        raise ValueError("Incorrect first-pass job count")
+    for j in range(1, record["nj"] + 1):
+        path = folder / f"lat.{j}.gz"
+        if old["results"].get(str(path)) != _digest(previous / path):
+            raise ValueError("First-pass lattice mismatch")
+    kaldi_refresh.link(previous / folder, work / folder)
+
+
+def _bases(models, sessions):
+    if sessions:
+        return {}
+    return {
+        role: _digest(path)
+        for role, model in models.items()
+        if (path := model / "exp/sat/graph_direct/basis.mat").is_file()
+    }
+
+
+def recognize(
+    base, lang, split, work, *, blend=False, nj=8, stage="both", sessions=False, first_pass=None
+):
     if lang not in PRIMARY or split not in ("confirm", "official") or nj < 1:
         raise ValueError("Expected a language, evaluation split and positive job count")
     if (blend and lang != "zh") or (split == "official" and nj != 8):
@@ -155,6 +185,8 @@ def recognize(base, lang, split, work, *, blend=False, nj=8, stage="both", sessi
     base = base.resolve()
     if base == BASE.resolve() or stage not in ("decode", "score", "both"):
         raise ValueError("Pass a restored model directory and a valid stage")
+    if first_pass and (sessions or stage == "score"):
+        raise ValueError("First-pass reuse requires a new isolated decode")
     data = BASE / lang / "data" / split
     models = {"primary": base / PRIMARY[lang]}
     if blend:
@@ -165,12 +197,21 @@ def recognize(base, lang, split, work, *, blend=False, nj=8, stage="both", sessi
     record = {"lang": lang, "split": split, **_inputs(models, data, nj)}
     if sessions:
         record["protocol"] = "offline-speaker"
+    if bases := _bases(models, sessions):
+        record["basis"] = bases
     if stage != "score":
         for role, model in models.items():
             root = work / role
             _stage(model, root, data, split)
-            kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=nj)
-        if _inputs(models, data, nj) != {"nj": nj, "files": record["files"]}:
+            options = {"basis": True} if role in bases else {}
+            if first_pass:
+                _reuse_first_pass(first_pass, work, role, record)
+                options["first_pass"] = True
+            kaldi_decode.decode(root, "sat", "direct", split, sat=True, nj=nj, **options)
+        if (
+            _inputs(models, data, nj)["files"] != record["files"]
+            or _bases(models, sessions) != bases
+        ):
             raise ValueError("Model or features changed during decode")
         record["results"] = _outputs(work, models, split, nj)
         stamp.write_text(json.dumps(record, indent=2) + "\n")
@@ -227,6 +268,7 @@ def main():
     p.add_argument("--split", choices=("confirm", "official"), default="confirm")
     p.add_argument("--blend", action="store_true", help="Use both Mandarin acoustic models")
     p.add_argument("--sessions", action="store_true", help="Offline batch adaptation per speaker")
+    p.add_argument("--first-pass", type=Path, help="Reuse verified isolated SI lattices only")
     p.add_argument("--nj", type=int, default=8)
     p.add_argument("--work", type=Path, help="Keep the new decoder workspace for inspection")
     p.add_argument("--stage", choices=("decode", "score", "both"), default="both")
@@ -249,6 +291,7 @@ def main():
             nj=args.nj,
             stage=args.stage,
             sessions=args.sessions,
+            first_pass=args.first_pass,
         )
         if hyps is None:
             print(f"Recorded {args.lang} {args.split} decode in {work}")
