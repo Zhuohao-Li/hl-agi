@@ -99,12 +99,24 @@ def _decode(data, start, n):
     return a, b, -(flags[order] & 127).astype("f8") / 4
 
 
-def restore(lm, output, costs, data):
-    """Insert bigram leaves under old and new unigrams. Copy longer histories intact."""
-    info, states, offsets = small_en._read(lm)
+def restore(lm, output, costs, data, *, bin_dir=None):
+    """Apply either the legacy bigrams or the extended grammar to this exact seed."""
+    core = small_en._read(lm)
+    if data.startswith(b"CTX4"):
+        from . import small_extended
+
+        return small_extended.restore(core, output, costs, data, bin_dir)
+    edges = _decode(data, len(core[2]), len(costs))
+    head, tail, addr = _pair_blocks(core, costs, edges)
+    _write(output, core[0], addr, head, tail)
+
+
+def _pair_blocks(core, costs, edges):
+    """Return writable unigram states, the unchanged subtrees and zero-based addresses."""
+    _, states, offsets = core
     start = len(offsets)
     total = start + len(costs)
-    a, b, lp = _decode(data, start, len(costs))
+    a, b, lp = edges
     unigram, _ = _probabilities(states, offsets, costs)
     if not np.all(np.isfinite(unigram[a]) & np.isfinite(unigram[b])):
         raise ValueError("Missing unigram")
@@ -137,10 +149,17 @@ def restore(lm, output, costs, data):
     slots = out[a] + np.where(a >= start, 3, old[a]) + 2 * offset
     mem[slots] = b
     mem[slots + 1] = lp.astype("<f4").view("<i4")
+    return mem, states[old.sum() :], np.where(sizes > 0, out, -1).astype("<i4")
+
+
+def _write(output, info, addr, *blocks):
+    length = sum(map(len, blocks))
+    if length >= 1 << 30:
+        raise ValueError("Expanded table too large for relative offsets")
     with output.open("xb") as f:
-        f.write(small_en._HEAD + info + small_en._STATES + struct.pack("<q", len(states) + extra))
-        mem.tofile(f)
-        states[old.sum() :].tofile(f)
-        f.write(small_en._UNIGRAM + struct.pack("<i", total))
-        np.where(sizes > 0, out + 1, 0).astype("<i8").tofile(f)
+        f.write(small_en._HEAD + info + small_en._STATES + struct.pack("<q", length))
+        for block in blocks:
+            block.tofile(f)
+        f.write(small_en._UNIGRAM + struct.pack("<i", len(addr)))
+        (addr.astype("<i8") + 1).tofile(f)
         f.write(small_en._END)

@@ -187,22 +187,43 @@ def _binding(source, lm):
     return b"CTX1" + digest.digest()
 
 
-def pack_pairs(archive, source, compact, labels, *, amount=429431):
+def pack_pairs(
+    archive, source, compact, labels, *, amount=None, extended=False, lexicon=None, trigrams=400_000
+):
     """Rank against the actual restored language model, before extending it."""
     from . import small_context
 
-    words, costs, _, _ = _extension(source, labels)
+    if extended and lexicon is None:
+        raise ValueError("Extended pairs require the OpenSLR pronunciation lexicon")
+    words, costs, _, symbols = _extension(source, labels)
     with TemporaryDirectory(dir=source.parent) as tmp:
         root = Path(tmp)
         scratch = root / "data/lang_books/words.txt"
         scratch.parent.mkdir(parents=True)
         scratch.write_bytes(labels.read_bytes())
         lm = small_en.unpack(compact, root, None) / "G.carpa"
-        pairs = small_context.pack(archive, lm, words, costs, amount=amount)
+        if extended:
+            from . import small_extended_build
+
+            pairs = small_extended_build.pack(
+                archive,
+                lm,
+                words,
+                costs,
+                symbols,
+                _table(labels.parent / "phones.txt"),
+                lexicon,
+                amount=2_000_000 if amount is None else amount,
+                trigrams=trigrams,
+            )
+        else:
+            pairs = small_context.pack(
+                archive, lm, words, costs, amount=429431 if amount is None else amount
+            )
         (source / PAIRS).write_bytes(_binding(source, lm) + pairs)
 
 
-def unpack(source, root):
+def unpack(source, root, *, bin_dir=None):
     """Apply only to a private restored cache before compiling HCLG."""
     graph = root / "data/lang_books"
     lm = root / "data/lang_fourgram"
@@ -225,7 +246,7 @@ def unpack(source, root):
         if not payload.startswith(binding):
             raise ValueError("Wrong context vocabulary or language model")
         tmp = path.with_suffix(".expanded")
-        small_context.restore(path, tmp, costs, payload[len(binding) :])
+        small_context.restore(path, tmp, costs, payload[len(binding) :], bin_dir=bin_dir)
         tmp.replace(path)
     else:
         _carpa(path, start, costs)
