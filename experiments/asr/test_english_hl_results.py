@@ -46,13 +46,45 @@ def test_english_basis_and_reranking_share_the_same_control():
             assert row[key] == previous[key]
         gains[row["id"].split("-")[0]] += int(row["extended"]) - int(row["curve_single"])
     assert [sum(g > 0 for g in gains.values()), sum(g < 0 for g in gains.values())] == [16, 10]
-    for name, errors, exact, mean in (
-        ("extended", 654, 172, 8.7579),
-        ("single", 660, 172, 8.8391),
-        ("curve_fast", 648, 174, 8.6043),
-        ("curve_single", 644, 177, 8.5863),
-    ):
+    _check_scores(
+        rows,
+        (
+            ("extended", 654, 172, 8.7579),
+            ("single", 660, 172, 8.8391),
+            ("curve_fast", 648, 174, 8.6043),
+            ("curve_single", 644, 177, 8.5863),
+        ),
+    )
+
+
+def _check_scores(rows, expected):
+    for name, errors, exact, mean in expected:
         values = [int(r[name]) for r in rows]
         assert min(values) >= 0 and sum(values) == errors and values.count(0) == exact
         rate = sum(int(r[name]) / int(r["reference"]) for r in rows) / len(rows)
         assert round(rate * 100, 4) == mean
+
+
+def test_selection_compares_the_same_policies_on_other_recordings():
+    with Path(__file__).with_name("english-hl-basis.csv").open() as f:
+        probe = list(csv.DictReader(f))
+    with Path(__file__).with_name("english-hl-select.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    kaldi_clean_dev.check_ids("select", [r["id"] for r in rows])
+    assert rows[0].keys() == probe[0].keys()
+    assert {r["id"] for r in rows}.isdisjoint(r["id"] for r in probe)
+    assert sum(int(r["reference"]) for r in rows) == 12313
+    _check_scores(
+        rows,
+        (
+            ("extended", 938, 244, 8.1068),
+            ("single", 936, 247, 8.0829),
+            ("curve_fast", 927, 246, 7.9570),
+            ("curve_single", 925, 250, 7.9739),
+        ),
+    )
+    gains = Counter()
+    for row in probe + rows:
+        gains[row["id"].split("-")[0]] += int(row["extended"]) - int(row["curve_single"])
+    assert (len(gains), sum(gains.values())) == (40, 23)
+    assert [sum(g > 0 for g in gains.values()), sum(g < 0 for g in gains.values())] == [17, 15]
