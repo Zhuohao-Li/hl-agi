@@ -32,3 +32,13 @@ def test_paired_dev_counts_cannot_hide_misalignment(tmp_path, monkeypatch, capsy
         b.write_text(header + bad)
         with pytest.raises(ValueError):
             report.compare("mini", inputs)
+    per_wav = "split,id,reference,recognized,errors,features\n" + text.replace("\n", ",per-wav\n")
+    b.write_text(per_wav)
+    with pytest.raises(ValueError, match="feature protocols"):
+        report.compare("mini", inputs)
+    a.write_text(per_wav)
+    assert report.compare("mini", inputs)[1][0] == ("1-2-3", 8, 4, 4)
+    for value in ("batch", "", "other"):
+        b.write_text(per_wav.replace("per-wav", value, 1))
+        with pytest.raises(ValueError, match="feature protocol"):
+            report.compare("mini", inputs)

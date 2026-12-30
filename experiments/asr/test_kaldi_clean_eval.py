@@ -41,3 +41,25 @@ def test_complete_independent_word_edits(tmp_path, monkeypatch):
     (tmp_path / "id_map.tsv").write_text("a 10-2-0001 extra\nb 12-4-0000\n")
     with pytest.raises(ValueError, match="Incomplete"):
         evaluate.score(tmp_path, "tiny", predicted)
+
+
+@pytest.mark.parametrize("per_wav", [False, True])
+def test_development_result_records_independent_wav_features(tmp_path, monkeypatch, per_wav):
+    import sys
+
+    monkeypatch.setattr(evaluate, "check_speakers", lambda *args: None)
+
+    def recognize(*args, **opts):
+        assert opts["per_wav"] is per_wav
+        return {"a": ["word"]}
+
+    monkeypatch.setattr(evaluate.small_eval, "_search", recognize)
+    monkeypatch.setattr(evaluate, "score", lambda *args: [("probe", "1-1-0001", 1, 1, 0)])
+    out = tmp_path / "result.csv"
+    cmd = ["eval", ".", ".", "probe", "trial", "--output", str(out)]
+    monkeypatch.setattr(sys, "argv", cmd + (["--per-wav"] if per_wav else []))
+    evaluate.main()
+    assert out.read_text().splitlines() == [
+        "split,id,reference,recognized,errors" + (",features" if per_wav else ""),
+        "probe,1-1-0001,1,1,0" + (",per-wav" if per_wav else ""),
+    ]

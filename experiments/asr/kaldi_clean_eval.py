@@ -75,8 +75,9 @@ def main():
         rows = score(data, split, predictions)
         with args.output.open("x", newline="") as f:
             writer = csv.writer(f, lineterminator="\n")
-            writer.writerow(("split", "id", "reference", "recognized", "errors"))
-            writer.writerows(rows)
+            header = ("split", "id", "reference", "recognized", "errors")
+            writer.writerow((*header, "features") if args.per_wav else header)
+            writer.writerows(((*row, "per-wav") if args.per_wav else row) for row in rows)
         n, e = sum(r[2] for r in rows), sum(r[4] for r in rows)
         print(f"{split} {len(rows)} clips, {e}/{n} errors, WER {e / n:.4%}")
 
