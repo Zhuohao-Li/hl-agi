@@ -239,6 +239,15 @@ def test_speaker_basis_comes_from_matching_training_run(tmp_path, monkeypatch):
     (clean / "trans.1").write_bytes(b"new speakers")
     small_bundle._pack_speaker(assets, "en", clean460=True)
     assert (assets / "acoustic/en.basis").read_bytes() == b"new speakers"
+    from experiments.asr import kaldi_basis_fit
+
+    monkeypatch.setattr(
+        kaldi_basis_fit, "pack", lambda sat: b"scaled " + (sat / "trans.1").read_bytes()
+    )
+    small_bundle._pack_speaker(assets, "en", clean460=True, english_curvature=True)
+    assert (assets / "acoustic/en.basis").read_bytes() == b"scaled new speakers"
+    with pytest.raises(ValueError, match="speaker bases"):
+        small_bundle.build(tmp_path / "invalid", 1, adapted=False, english_curvature=True)
     (deploy / "topo").write_text("different")
     with pytest.raises(ValueError, match="topology"):
         small_bundle._sat_paths("en", True)

@@ -70,13 +70,19 @@ def _sat_paths(name, clean460):
     return model, source
 
 
-def _pack_speaker(assets, name, *, clean460=False):
+def _pack_speaker(assets, name, *, clean460=False, english_curvature=False):
     from . import small_adapt
 
     model, source = _sat_paths(name, clean460)
     if (source / ".complete").read_bytes() != (model / ".complete").read_bytes():
         raise ValueError("Training transforms do not match this acoustic model")
-    (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
+    if name == "en" and english_curvature:
+        from . import kaldi_basis_fit
+
+        payload = kaldi_basis_fit.pack(source)
+    else:
+        payload = small_adapt.pack(source)
+    (assets / "acoustic" / f"{name}.basis").write_bytes(payload)
 
 
 def _pack_syntax(graph, labels, *, clean460=False, topic=None):
@@ -115,6 +121,7 @@ def build(
     english_entropy=False,
     english_predictive=False,
     english_step=None,
+    english_curvature=False,
     calibration=None,
     english_syntax=False,
     clean460=False,
@@ -125,6 +132,8 @@ def build(
 
     if refine_zh and not adapted:
         raise ValueError("--refine-zh requires speaker bases")
+    if english_curvature and not adapted:
+        raise ValueError("--english-curvature requires speaker bases")
     if extended_pairs:
         word_pairs = True
     if word_pairs and lexicon is None:
@@ -171,7 +180,7 @@ def build(
                 data = small_acoustic.pack(sat)
             (assets / "acoustic" / f"{name}.sat").write_bytes(data)
             if adapted:
-                _pack_speaker(assets, name, clean460=clean460)
+                _pack_speaker(assets, name, clean460=clean460, english_curvature=english_curvature)
         for lang, codec in (("zh", small_zh), ("en", small_en)):
             root = BASE / small_run.ROOTS[lang]
             small_graph.pack(root, assets / f"{lang}_graph")
@@ -226,6 +235,11 @@ if __name__ == "__main__":
         "--clean460", action="store_true", help="Use clean-460 English SAT and its speaker basis"
     )
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
+    parser.add_argument(
+        "--english-curvature",
+        action="store_true",
+        help="Choose English adaptation directions using the original SAT likelihood curvature",
+    )
     parser.add_argument(
         "--syntax-hours",
         type=int,
@@ -289,6 +303,7 @@ if __name__ == "__main__":
         english_entropy=args.english_entropy,
         english_predictive=args.english_predictive,
         english_step=args.english_step,
+        english_curvature=args.english_curvature,
         calibration=args.calibrate_en,
         english_syntax=args.english_syntax,
         english_topic=args.english_topic,
