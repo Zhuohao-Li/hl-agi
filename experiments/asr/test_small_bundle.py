@@ -217,3 +217,28 @@ def test_mmi_only_replaces_requested_main_model(tmp_path, monkeypatch, languages
             expected = name.encode() if name in languages else b"original"
             assert z.read(f"acoustic/{name}.sat") == expected
         assert all("mmi" not in path for path in z.namelist())
+
+
+def test_mandarin_refinement_applies_to_both_chinese_bases_only(tmp_path, monkeypatch):
+    from experiments.asr import kaldi_setup, small_acoustic, small_adapt, small_graph, small_zh
+
+    app = tmp_path / "small.pyz"
+    with pytest.raises(ValueError, match="speaker bases"):
+        small_bundle.build(app, 100, adapted=False, refine_zh=True)
+    seeds = _assets(tmp_path / "assets")
+    (seeds / "zh_graph/refine").touch()
+    small_bundle._write(app, seeds)
+    work = tmp_path / "work"
+
+    def write_basis(data, path):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+
+    monkeypatch.setattr(kaldi_setup, "configure", lambda *args: None)
+    for module in (small_graph, small_acoustic, small_zh):
+        monkeypatch.setattr(module, "unpack", lambda *args: None)
+    monkeypatch.setattr(small_adapt, "unpack", write_basis)
+    small_run.prepare(app, work, ["zh"], tmp_path)
+    for name in ("zh", "tree"):
+        graph = work / "kaldi" / small_run.ROOTS[name] / "exp/sat/graph_direct"
+        assert (graph / "refine").is_file() and (graph / "basis.mat").is_file()

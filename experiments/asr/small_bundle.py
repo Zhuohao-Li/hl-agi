@@ -51,9 +51,13 @@ def _pack_speaker(assets, name):
     (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
 
 
-def build(output, english_bytes, *, adapted=True, lexicon=None, mmi=None, mmi_zh=None):
+def build(
+    output, english_bytes, *, adapted=True, lexicon=None, mmi=None, mmi_zh=None, refine_zh=False
+):
     from . import small_en, small_graph, small_lex, small_zh
 
+    if refine_zh and not adapted:
+        raise ValueError("--refine-zh requires speaker bases")
     if output.suffix != ".pyz" or output.is_symlink():
         raise ValueError("Choose a regular .pyz output")
     output.parent.mkdir(exist_ok=True, parents=True)
@@ -76,6 +80,8 @@ def build(output, english_bytes, *, adapted=True, lexicon=None, mmi=None, mmi_zh
         for lang, codec in (("zh", small_zh), ("en", small_en)):
             root = BASE / small_run.ROOTS[lang]
             small_graph.pack(root, assets / f"{lang}_graph")
+            if lang == "zh" and refine_zh:
+                (assets / "zh_graph/refine").touch()
             if lang == "en":
                 codec.pack(root, assets / "en_lm", budget=english_bytes, coverage=True)
                 if lexicon is not None:
@@ -103,6 +109,9 @@ if __name__ == "__main__":
     )
     parser.add_argument("--mmi", type=Path, help="Use a verified small_mmi English export")
     parser.add_argument("--mmi-zh", type=Path, help="Use a verified small_mmi Mandarin export")
+    parser.add_argument(
+        "--refine-zh", action="store_true", help="Re-estimate both Mandarin short-clip transforms"
+    )
     args = parser.parse_args()
     sizes = build(
         args.output,
@@ -111,5 +120,6 @@ if __name__ == "__main__":
         lexicon=args.lexicon,
         mmi=args.mmi,
         mmi_zh=args.mmi_zh,
+        refine_zh=args.refine_zh,
     )
     print(dict(sizes), sizes.total(), "bytes")

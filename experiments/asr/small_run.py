@@ -57,7 +57,10 @@ def _graph(name, work, seeds, bin_dir):
         small_graph.unpack(graph, root, bin_dir)
     basis = seeds / "acoustic" / f"{name}.basis"
     if basis.is_file():
-        small_adapt.unpack(basis.read_bytes(), root / "exp/sat/graph_direct/basis.mat")
+        graph_dir = root / "exp/sat/graph_direct"
+        small_adapt.unpack(basis.read_bytes(), graph_dir / "basis.mat")
+        if lang == "zh" and (graph / "refine").is_file():
+            (graph_dir / "refine").touch()
 
 
 def prepare(app, work, langs, bin_dir, jobs=1):
