@@ -5,7 +5,7 @@ after restoring the package. Use zh --blend for both Mandarin acoustic fits.
 Use --split validation to check a second development sample without a full-size comparator.
 Use --stage decode --work DIR to run the acoustic search first. --stage score
 can then use new language tables, after verifying input and result file digests.
-Use --per-wav on isolated English to match the feature extraction of separate listen calls.
+Use --per-wav on isolated audio to match the feature extraction of separate listen calls.
 Use --package APP to check the release key and decoder sources, select the packaged
 Mandarin mode and record the file digest and total bytes alongside the scores.
 The decoder receives no references, corpus IDs, old lattices or original model files.
@@ -295,14 +295,15 @@ def _search(
     if per_wav:
         from . import kaldi_independent
 
-        if lang != "en" or sessions:
-            raise ValueError("--per-wav requires isolated English speech")
+        if sessions:
+            raise ValueError("--per-wav requires isolated speech")
         if first_pass:
             kaldi_refresh.link(first_pass / "per-wav", work / "per-wav")
         data = kaldi_independent.prepare(
             data,
             work / "per-wav",
             models["primary"] / "conf/mfcc.conf",
+            pitch_config=models["primary"] / "conf/pitch.conf" if lang == "zh" else None,
             reuse=stage == "score" or first_pass is not None,
         )
     if sessions:
@@ -453,7 +454,9 @@ def main():
     p.add_argument("--blend", action="store_true", help="Use both Mandarin acoustic models")
     p.add_argument("--sessions", action="store_true", help="Offline batch adaptation per speaker")
     p.add_argument(
-        "--per-wav", action="store_true", help="Start a fresh English MFCC process per WAV"
+        "--per-wav",
+        action="store_true",
+        help="Extract MFCC and optional Mandarin pitch separately for each WAV",
     )
     p.add_argument("--first-pass", type=Path, help="Reuse verified isolated SI lattices only")
     p.add_argument("--nj", type=int, default=8)

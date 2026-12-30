@@ -68,3 +68,26 @@ def test_same_wav_at_different_positions_has_identical_features_and_cmvn(example
         f.write(b"\x01")
     with pytest.raises(ValueError, match="Changed"):
         independent.prepare(data, dest, config, reuse=True)
+
+
+@pytest.mark.skipif(
+    not (independent.BIN / "compute-kaldi-pitch-feats").exists(), reason="Requires local Kaldi"
+)
+def test_pitch_noise_is_per_wav_and_pitch_config_bound_to_reuse(example):
+    data, dest, config = example
+    pitch = config.with_name("pitch.conf")
+    pitch.write_text("--sample-frequency=16000\n")
+    independent.prepare(data, dest, config, pitch_config=pitch)
+    rows = independent._table(dest / "feats.scp")
+    first, second = [int(v.rsplit(":", 1)[1]) for v in rows.values()]
+    ark = (dest / "feats.ark").read_bytes()
+    # A compressed Kaldi matrix stores its column count after min, range and rows.
+    assert ark[first : first + 5] == b"\0BCM "
+    assert int.from_bytes(ark[first + 17 : first + 21], "little") == 16
+    assert ark[first : second - first] == ark[second:]
+    assert independent.prepare(data, dest, config, pitch_config=pitch, reuse=True) == dest
+    with pytest.raises(ValueError, match="Changed"):
+        independent.prepare(data, dest, config, reuse=True)
+    pitch.write_text("--sample-frequency=16000\n--min-f0=75\n")
+    with pytest.raises(ValueError, match="Changed"):
+        independent.prepare(data, dest, config, pitch_config=pitch, reuse=True)

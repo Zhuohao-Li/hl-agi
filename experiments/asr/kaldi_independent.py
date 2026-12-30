@@ -1,4 +1,4 @@
-"""English evaluation features matching a fresh single-WAV listen per row."""
+"""Evaluation features matching a fresh single-WAV listen per row."""
 
 import hashlib
 import re
@@ -52,8 +52,11 @@ def _inputs(data):
     return wavs, utt, spk
 
 
-def _digest(wavs, config):
+def _digest(wavs, config, pitch_config=None):
     result = hashlib.sha256(config.read_bytes())
+    if pitch_config is not None:
+        pitch = hashlib.sha256(pitch_config.read_bytes()).digest()
+        result = hashlib.sha256(b"MFCC+pitch\0" + result.digest() + pitch)
     for key in sorted(wavs):
         result.update(key.encode() + b"\0")
         with Path(wavs[key]).open("rb") as stream:
@@ -61,7 +64,7 @@ def _digest(wavs, config):
     return result.hexdigest()
 
 
-def prepare(data, target, config, *, reuse=False):
+def prepare(data, target, config, *, pitch_config=None, reuse=False):
     """Preserve anonymized IDs. Never import annotations or existing features."""
     if not reuse and (target.exists() or target.is_symlink()):
         raise FileExistsError(target)
@@ -70,13 +73,15 @@ def prepare(data, target, config, *, reuse=False):
         raise ValueError("Expected a simple Kaldi output path")
     wavs, utt, spk = _inputs(data)
     config = config.resolve(strict=True)
-    digest = _digest(wavs, config)
+    if pitch_config is not None:
+        pitch_config = pitch_config.resolve(strict=True)
+    digest = _digest(wavs, config, pitch_config)
     tables = {"wav.scp": wavs, "utt2spk": utt, "spk2utt": spk}
     if reuse:
         if (target / "source.sha256").read_text().strip() != digest or any(
             _table(target / name) != rows for name, rows in tables.items()
         ):
-            raise ValueError("Changed source recordings, groups or MFCC config")
+            raise ValueError("Changed source recordings, groups or feature config")
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as stage:
@@ -84,7 +89,7 @@ def prepare(data, target, config, *, reuse=False):
         work.mkdir()
 
         def run(tool, *args, stdin=b"", stdout=subprocess.DEVNULL):
-            subprocess.run(
+            return subprocess.run(
                 [BIN / tool, *args],
                 input=stdin,
                 stdout=stdout,
@@ -96,8 +101,7 @@ def prepare(data, target, config, *, reuse=False):
 
         for name, rows in tables.items():
             _write(work / name, rows)
-        # Each process starts its dither RNG exactly once. Only compression and
-        # single-utterance CMVN are shared. No legacy shell commands are sourced.
+        # Each WAV starts its own dither RNG and, in Mandarin, delta-pitch noise.
         raw = work / "raw.ark"
         with raw.open("wb") as stream:
             for key, path in sorted(wavs.items()):
@@ -109,6 +113,35 @@ def prepare(data, target, config, *, reuse=False):
                     stdin=f"{key} {path}\n".encode(),
                     stdout=stream,
                 )
+        if pitch_config is not None:
+            # Match make_mfcc_pitch.sh. The combined pitch tool differs numerically.
+            pitch = work / "pitch.ark"
+            with pitch.open("wb") as stream:
+                for key, path in sorted(wavs.items()):
+                    result = run(
+                        "compute-kaldi-pitch-feats",
+                        f"--config={pitch_config}",
+                        "scp:-",
+                        "ark:-",
+                        stdin=f"{key} {path}\n".encode(),
+                        stdout=subprocess.PIPE,
+                    )
+                    run(
+                        "process-kaldi-pitch-feats",
+                        "ark:-",
+                        "ark:-",
+                        stdin=result.stdout,
+                        stdout=stream,
+                    )
+            run(
+                "paste-feats",
+                "--length-tolerance=2",
+                "ark:raw.ark",
+                "ark,s,cs:pitch.ark",
+                "ark:joined.ark",
+            )
+            pitch.unlink()
+            (work / "joined.ark").replace(raw)
         run("copy-feats", "--compress=true", "ark:raw.ark", "ark,scp:feats.ark,feats.scp")
         raw.unlink()
         run(
@@ -125,7 +158,7 @@ def prepare(data, target, config, *, reuse=False):
             ):
                 raise ValueError(f"Incomplete or malformed {name} archive")
             _write(scp, {key: target / value for key, value in rows.items()})
-        if _digest(wavs, config) != digest:
+        if _digest(wavs, config, pitch_config) != digest:
             raise ValueError("Inputs changed while extracting features")
         (work / "source.sha256").write_text(digest + "\n")
         work.rename(target)

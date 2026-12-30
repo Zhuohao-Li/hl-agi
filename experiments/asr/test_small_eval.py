@@ -326,22 +326,24 @@ def test_offline_session_has_own_statistics_and_cannot_replay_as_isolated(tmp_pa
         bench.recognize(base, lang, split, work, nj=1, sessions=True, stage="score")
 
 
-@pytest.mark.parametrize(("language", "batch"), [("zh", False), ("en", True)])
-def test_individual_features_only_for_isolated_english(tmp_path, monkeypatch, language, batch):
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_individual_features_require_isolated_audio(tmp_path, monkeypatch, language):
     args = setup(tmp_path, language, monkeypatch)
-    with pytest.raises(ValueError, match="isolated English"):
-        bench.recognize(*args, nj=1, sessions=batch, per_wav=True)
+    with pytest.raises(ValueError, match="isolated speech"):
+        bench.recognize(*args, nj=1, sessions=True, per_wav=True)
 
 
-def test_individual_features_must_match_in_all_stages(tmp_path, monkeypatch):
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_individual_features_must_match_in_all_stages(tmp_path, monkeypatch, language):
     from experiments.asr import kaldi_independent
 
-    base, lang, split, old = setup(tmp_path, "en", monkeypatch)
+    base, lang, split, old = setup(tmp_path, language, monkeypatch)
     calls = []
 
-    def extract(data, target, config, *, reuse):
+    def extract(data, target, config, *, pitch_config, reuse):
         assert data == bench.BASE / lang / "data" / split
         assert config == base / bench.PRIMARY[lang] / "conf/mfcc.conf"
+        assert pitch_config == (config.with_name("pitch.conf") if language == "zh" else None)
         calls.append(reuse)
         if not reuse:
             shutil.copytree(data, target)
@@ -358,6 +360,7 @@ def test_individual_features_must_match_in_all_stages(tmp_path, monkeypatch):
 
     monkeypatch.setattr(kaldi_independent, "prepare", extract)
     monkeypatch.setattr(bench.kaldi_full, "gated", lambda *_: {"a": []})
+    monkeypatch.setattr(bench.kaldi_charlm, "predict", lambda *_: {"a": []})
     (base / bench.PRIMARY[lang] / "data/lang_fourgram").mkdir()
     bench.recognize(base, lang, split, old, nj=1, per_wav=True, stage="decode")
     monkeypatch.setattr(bench.kaldi_decode, "decode", adapt)
