@@ -202,6 +202,7 @@ def build(
     english_predictive=False,
     english_half_nat=False,
     english_implicit=False,
+    english_cascade=False,
     english_step=None,
     english_codec="relative",
     english_si_step=None,
@@ -313,6 +314,7 @@ def build(
                     predictive=english_predictive,
                     half_nat=english_half_nat,
                     implicit=english_implicit,
+                    cascade=english_cascade,
                 )
                 if lexicon is not None:
                     small_lex.pack(
@@ -426,6 +428,11 @@ if __name__ == "__main__":
         "--english-entropy", action="store_true", help="Encode conditional word ranks and costs"
     )
     parser.add_argument(
+        "--english-cascade",
+        action="store_true",
+        help="Prune in two passes to re-estimate missing phrase costs (implies implicit)",
+    )
+    parser.add_argument(
         "--english-implicit",
         action="store_true",
         help="Derive word order from unigram scores instead of shipping a rank table",
@@ -491,6 +498,7 @@ if __name__ == "__main__":
         english_predictive=args.english_predictive,
         english_half_nat=args.english_half_nat,
         english_implicit=args.english_implicit,
+        english_cascade=args.english_cascade,
         english_step=args.english_step,
         english_codec=args.english_codec,
         english_si_step=args.english_si_step,

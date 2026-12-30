@@ -312,11 +312,45 @@ def pack(
     predictive=False,
     half_nat=False,
     implicit=False,
+    cascade=False,
 ):
-    """Optionally account for the number of followers when selecting phrases."""
+    """Estimate the backoff distribution again after a first, gentler cut."""
     folder = Path(root) / "data/lang_fourgram"
     digest = hashlib.sha256((folder / "words.txt").read_bytes()).digest()
-    model = _read(folder / "G.carpa")
+    source = folder / "G.carpa"
+    if cascade:
+        # Select from the adjusted probabilities of the 39M-phrase shortlist.
+        # It is training scratch only. No previous release is an input.
+        with TemporaryDirectory() as scratch:
+            short = Path(scratch) / "G.carpa"
+            body = _encode_lm(*_read(source), 39_000_000, predictive=True)
+            _write(BytesIO(body), short, bz2.decompress, entropy=True)
+            return _fit(_read(short), digest, output, budget, half_nat=half_nat, implicit=True)
+    return _fit(
+        _read(source),
+        digest,
+        output,
+        budget,
+        coverage=coverage,
+        entropy=entropy,
+        predictive=predictive,
+        half_nat=half_nat,
+        implicit=implicit,
+    )
+
+
+def _fit(
+    model,
+    digest,
+    output,
+    budget,
+    *,
+    coverage=False,
+    entropy=False,
+    predictive=False,
+    half_nat=False,
+    implicit=False,
+):
     # Estimate capacity for each codec, then check actual bytes. Block sorting
     # buys more entries at the cost of slower offline packing and restoration.
     version = b"EN4B" if coverage else b"EN4A"

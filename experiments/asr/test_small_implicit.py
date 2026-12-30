@@ -44,3 +44,17 @@ def test_implicit_roundtrip_with_no_source_or_rank_bytes(tmp_path):
         _, _, _, child = small_en._children(states, child)
         _, ids, prob, _ = small_en._children(states, child)
         assert ids.tolist() == [5] and prob.tolist() == [-0.75]
+
+
+def test_cascade_matches_explicit_two_pass_fit(tmp_path):
+    source = table(tmp_path)
+    first = small_en.pack(source, tmp_path / "first", 48_000_000, predictive=True)
+    single = small_en.pack(source, tmp_path / "small", 20_000, cascade=True)
+    books = tmp_path / "work/data/lang_books"
+    books.mkdir(parents=True)
+    (books / "words.txt").write_text(WORDS)
+    # The manually staged pass reads the first pass's reconstructed costs.
+    small_en.unpack(first.parent, tmp_path / "work", None)
+    staged = small_en.pack(tmp_path / "work", tmp_path / "staged", 20_000, implicit=True)
+    assert single.read_bytes() == staged.read_bytes()
+    assert list(single.parent.iterdir()) == [single]
