@@ -43,7 +43,7 @@ def _check_tables(data, lang, split, rows, require_features=False):
         ):
             raise ValueError(f"{split} export differs from source")
     features = ((data / "feats.scp", mapping), (data / "cmvn.scp", groups))
-    if require_features or any(path.exists() for path, _ in features):
+    if require_features is not None and (require_features or any(p.exists() for p, _ in features)):
         for path, table in features:
             if not path.is_file() or kaldi_audit._table(path).keys() != table.keys():
                 raise ValueError(f"Missing or inconsistent {split} {path.name}")
@@ -51,7 +51,7 @@ def _check_tables(data, lang, split, rows, require_features=False):
 
 
 def verify_export(base, lang, split="official", *, require_features=False):
-    """Verify the exact export before feature extraction or require both feature tables."""
+    """Verify the export. None skips stale feature indices only before regeneration."""
     if lang not in ("en", "zh") or split not in ("official", "blind"):
         raise ValueError("Expected en or zh and official or blind")
     if split == "official":

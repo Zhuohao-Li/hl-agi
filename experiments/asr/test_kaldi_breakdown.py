@@ -63,6 +63,7 @@ def test_before_and_after_feature_extraction(tmp_path, official):
     with pytest.raises(ValueError, match="feats.scp"):
         report.verify_export(tmp_path, "en", require_features=True)
     (official / "feats.scp").write_text("".join(f"{u} feature\n" for u in ids))
+    assert report.verify_export(tmp_path, "en", require_features=None) == ids
     with pytest.raises(ValueError, match="cmvn.scp"):
         report.verify_export(tmp_path, "en")
     cmvn = official / "cmvn.scp"
