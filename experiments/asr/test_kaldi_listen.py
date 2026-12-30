@@ -371,3 +371,20 @@ def test_english_single_path_does_not_require_voxforge(tmp_path, monkeypatch):
     monkeypatch.setattr(demo.kaldi_fusion._Session, "blend", read)
     wav = _wav(tmp_path / "new.wav")
     assert demo.transcribe("en", wav, base=tmp_path, lm="single") == "hello"
+
+
+def test_compact_english_uses_the_packaged_rescorer(tmp_path, monkeypatch):
+    source = tmp_path / "variants/en/deep/expand"
+    _recipe(source, "direct")
+    (source / "data/lang_fourgram").mkdir()
+    monkeypatch.setattr(demo.kaldi_recipe, "features", lambda *a: None)
+    monkeypatch.setattr(demo.kaldi_decode, "decode", lambda *a, **kw: None)
+
+    def gated(work, split):
+        assert split == "listen"
+        assert (work / "data/lang_fourgram").resolve() == source / "data/lang_fourgram"
+        return {demo._UTT: ["small"]}
+
+    monkeypatch.setattr(demo.kaldi_full, "gated", gated)
+    wav = _wav(tmp_path / "clip.wav")
+    assert demo.transcribe("en", wav, base=tmp_path, lm="compact") == "small"

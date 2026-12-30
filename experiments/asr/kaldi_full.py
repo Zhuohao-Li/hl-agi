@@ -13,7 +13,7 @@ from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import kaldi_fusion, kaldi_large
+from . import kaldi_fusion, kaldi_gate, kaldi_large
 from .kaldi_setup import BASE
 from .speech import CACHE
 
@@ -35,6 +35,22 @@ def single(root, split):
     root = Path(root).resolve()
     with kaldi_fusion.session(root, split) as engine:
         return engine.blend({kaldi_fusion.Source(root, "fourgram", 15): 1})
+
+
+def gated(root, split):
+    """Use the first-pass lattice if the speaker transform stayed at identity."""
+    root = Path(root).resolve()
+    active = kaldi_gate.by_utterance(root, split)
+    result = {}
+    with kaldi_fusion.session(root, split) as engine:
+        for applied in sorted(set(active.values())):
+            rescore(root, split, fourgram=True, first_pass=not applied)
+            source = kaldi_fusion.Source(root, "fourgram", 15, first_pass=not applied)
+            hyps = engine.blend({source: 1})
+            if hyps.keys() != active.keys():
+                raise ValueError("Rescored English lattices do not match the utterance map")
+            result.update({k: hyps[k] for k, used in active.items() if used == applied})
+    return result
 
 
 # Source checksums published at https://www.openslr.org/resources/11/checksum.md5
@@ -125,14 +141,17 @@ gzip -dc "$1" |
 """
 
 
-def rescore(root, split, old_lang="books", *, fourgram=False) -> Path:
+def rescore(root, split, old_lang="books", *, fourgram=False, first_pass=False) -> Path:
     """Reweight every direct shard without accessing references or acoustic features."""
     if not all(re.fullmatch("[A-Za-z0-9_]+", part) for part in (split, old_lang)):
         raise ValueError("Expected simple split and old language model names")
     root = Path(root).resolve()
     base = root / "exp/sat"
     name = "fourgram" if fourgram else "full"
-    source, target = base / f"decode_direct_{split}", base / f"decode_{name}_{split}"
+    if first_pass and not fourgram:
+        raise ValueError("First-pass rescoring needs the fourgram model")
+    suffix = f"{split}.si" if first_pass else split
+    source, target = base / f"decode_direct_{suffix}", base / f"decode_{name}_{suffix}"
     old, new = root / f"data/lang_{old_lang}", root / f"data/lang_{name}"
     words = (base / "graph_direct/words.txt").read_bytes()
     if not words or any((folder / "words.txt").read_bytes() != words for folder in (old, new)):

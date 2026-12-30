@@ -55,13 +55,14 @@ def test_english_new_language_table_can_reuse_only_matching_search(tmp_path, mon
     for name in ("lang_books", "lang_fourgram"):
         (model / "data" / name).mkdir(parents=True)
 
-    def rescore(root, split, fourgram):
-        assert fourgram and split == "confirm"
+    def gated(root, split):
+        assert split == "confirm"
         assert (root / "data/lang_fourgram").resolve() == model / "data/lang_fourgram"
         assert (root / "exp/sat/decode_direct_confirm/lat.1.gz").exists()
 
-    monkeypatch.setattr(bench.kaldi_full, "rescore", rescore)
-    monkeypatch.setattr(bench.kaldi_full, "single", lambda *args: {"a": ["word"]})
+        return {"a": ["word"]}
+
+    monkeypatch.setattr(bench.kaldi_full, "gated", gated)
 
     def score():
         return bench.recognize(restored, lang, split, work, nj=1, stage="score")

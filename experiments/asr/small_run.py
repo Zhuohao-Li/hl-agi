@@ -82,7 +82,7 @@ def listen(app, work, lang, wavs):
     key, *langs = (work / ".ready").read_text().split()
     if lang not in langs or key != _key(app):
         raise ValueError("Wrong package or language in this workspace")
-    lm, system = ("single", "deep") if lang == "en" else ("blend", "context")
+    lm, system = ("compact", "deep") if lang == "en" else ("blend", "context")
     for wav in wavs:
         with kaldi_listen.diagnostics():
             text = kaldi_listen.transcribe(lang, wav, base=work / "kaldi", system=system, lm=lm)

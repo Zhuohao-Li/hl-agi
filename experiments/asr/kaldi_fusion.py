@@ -110,8 +110,8 @@ class Source:
     def __post_init__(self):
         if self.graph not in _SYSTEMS:
             raise ValueError("Unknown graph")
-        if self.first_pass and self.graph != "direct":
-            raise ValueError("Only direct decoding exposes first-pass lattices")
+        if self.first_pass and self.graph not in ("direct", "fourgram"):
+            raise ValueError("Only direct and fourgram decoding expose first-pass lattices")
         for value in (self.lmwt, self.temperature):
             if value is not None and not (math.isfinite(value) and value > 0):
                 raise ValueError("Expected a positive finite scale")

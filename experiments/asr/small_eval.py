@@ -94,8 +94,7 @@ def _predict(base, models, data, lang, split, work):
                 kaldi_refresh.link(model / name, root / name)
         primary = Path(tmp) / "primary"
         if lang == "en":
-            kaldi_full.rescore(primary, split, fourgram=True)
-            return kaldi_full.single(primary, split)
+            return kaldi_full.gated(primary, split)
         cache = base.parent / "asr/kaldi_charlm"
         if "secondary" in models:
             return kaldi_charlm.blend(primary, Path(tmp) / "secondary", split, cache)

@@ -33,7 +33,18 @@ from .kaldi_setup import BASE
 
 _UTT = "speaker-000001"
 _MODES = {
-    "en": ("lm3", "books", "direct", "hl", "ensemble", "scaled", "expanded", "fourgram", "single"),
+    "en": (
+        "lm3",
+        "books",
+        "direct",
+        "hl",
+        "ensemble",
+        "scaled",
+        "expanded",
+        "fourgram",
+        "single",
+        "compact",
+    ),
     "zh": (
         "lm3",
         "words",
@@ -119,9 +130,17 @@ def _ensemble(work, source, lang, wav, *, mode="ensemble", voxforge=None, cache=
     if scaled and lang == "zh":
         return kaldi_scaled.predict(work, "listen", lang)
     if lang == "en":
-        target = "fourgram" if mode in ("fourgram", "single") else "full" if scaled else "large"
+        target = (
+            "fourgram"
+            if mode in ("fourgram", "single", "compact")
+            else "full"
+            if scaled
+            else "large"
+        )
         for part in ("data/lang_books", f"data/lang_{target}"):
             (work / part).symlink_to((source / part).resolve(strict=True))
+        if mode == "compact":
+            return kaldi_full.gated(work, "listen")
         if target == "fourgram":
             kaldi_full.rescore(work, "listen", fourgram=True)
             if mode == "single":
@@ -181,6 +200,7 @@ def transcribe(
         "expanded": ("scale", "wide", "deep"),
         "fourgram": ("tree", "scale", "wide", "deep"),
         "single": ("wide", "deep"),
+        "compact": ("deep",),
     }
     if system is not None and system not in selectable.get(lm, ()):
         raise ValueError("Unsupported acoustic model for this recognizer")
@@ -196,9 +216,9 @@ def transcribe(
     _validate(wav)
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
-        if lm in ("expanded", "fourgram", "single"):
+        if lm in ("expanded", "fourgram", "single", "compact"):
             source = kaldi_full.english_root(
-                base, system or ("wide" if lm == "single" else "scale")
+                base, system or {"single": "wide", "compact": "deep"}.get(lm, "scale")
             )
             rows = _ensemble(work, source, lang, wav, mode=lm, voxforge=Path(base) / "voxforge")
         elif lm in ("scaled", "gated", "news", "charlm", "blend"):
@@ -256,7 +276,7 @@ def main():
     parser.add_argument("wav", type=Path)
     parser.add_argument("--base", type=Path, default=BASE)
     parser.add_argument(
-        "--system", help="Acoustic fit for charlm, blend, expanded, fourgram or single"
+        "--system", help="Acoustic fit for charlm, blend, expanded, fourgram, single or compact"
     )
     parser.add_argument(
         "--lm",
