@@ -2,6 +2,18 @@
 # Called by kaldi_tree.py in an isolated training workspace.
 set -eo pipefail
 source ./path.sh
+schedule=
+if [[ $1 == --short ]]; then
+    [[ $# == 6 ]] || exit 2
+    shift
+    schedule=" short-v1"
+    lda=(--num-iters 16 --max-iter-inc 10 --mllt-iters '2 5 9' --realign-iters '6 12')
+    sat=(--num-iters 18 --max-iter-inc 12 --fmllr-iters '2 5 10' --realign-iters '6 13')
+else
+    # Preserve the existing budget stamp for standard and SAT-only runs.
+    lda=(--num-iters 24 --max-iter-inc 16 --realign-iters '7 14 20')
+    sat=(--num-iters 25 --max-iter-inc 18 --realign-iters '7 14 21')
+fi
 [[ ( $# == 3 && -f .sat-only ) || ( $# == 5 && ! -f .sat-only ) ]] || exit 2
 nj=$(cat exp/ali/num_jobs)
 for number in "$@" "$nj"; do
@@ -41,12 +53,13 @@ stage() {
     mv "$work" "$target"
 }
 
+budgets="${*:2}$schedule"
 if [[ -f exp/budgets ]]; then
-    [[ $(cat exp/budgets) == "${*:2}" ]] || {
+    [[ $(cat exp/budgets) == "$budgets" ]] || {
         echo "Different tree budgets. Use a fresh --name." >&2; exit 2;
     }
 else
-    echo "${*:2}" > exp/budgets
+    echo "$budgets" > exp/budgets
 fi
 
 context="--context-width=3 --central-position=1"
@@ -59,11 +72,9 @@ if [[ -f .sat-only ]]; then
     exit 0
 fi
 stage exp/tri2 steps/train_lda_mllt.sh --cmd "$cmd" --train-tree true --context-opts "$context" \
-    --num-iters 24 --max-iter-inc 16 --realign-iters '7 14 20' \
-    --splice-opts '--left-context=3 --right-context=3' "$2" "$3" data/train data/lang exp/ali
+    "${lda[@]}" --splice-opts '--left-context=3 --right-context=3' "$2" "$3" data/train data/lang exp/ali
 # Only the freshly compiled training graphs have the right transition IDs.
 stage exp/tri2_ali steps/align_fmllr.sh --cmd "$cmd" --nj "$nj" --use-graphs true \
     data/train data/lang exp/tri2
 stage exp/sat steps/train_sat.sh --cmd "$cmd" --train-tree true --context-opts "$context" \
-    --num-iters 25 --max-iter-inc 18 --realign-iters '7 14 21' \
-    "$4" "$5" data/train data/lang exp/tri2_ali
+    "${sat[@]}" "$4" "$5" data/train data/lang exp/tri2_ali

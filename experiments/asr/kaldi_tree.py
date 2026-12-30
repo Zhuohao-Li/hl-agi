@@ -4,6 +4,7 @@
     python -m experiments.asr.kaldi_tree en graph
     python -m experiments.asr.kaldi_tree zh all --source corpus --name context --sat-only --nj 9
 
+Two-stage training uses 16 LDA and 18 SAT iterations at 60 hours or more.
 The source MFCC/CMVN archives must remain in place. Everything that Kaldi
 updates, including the graph compiler's language caches, is local to this run.
 """
@@ -18,6 +19,7 @@ from tempfile import TemporaryDirectory
 
 from . import kaldi_recipe, kaldi_setup
 
+SHORT_SCHEDULE_HOURS = 60
 GRAPHS = {
     "en": {"direct": "books", "lm3": "lm3"},
     "zh": {"direct": "dense", "lm3": "lm3", "words": "words"},
@@ -30,7 +32,7 @@ def sizes(hours):
         raise ValueError("Expected a positive training duration")
     if hours < 25:
         return (2200, 16000), (2600, 24000)
-    if hours < 60:
+    if hours < SHORT_SCHEDULE_HOURS:
         return (2600, 24000), (3000, 35000)
     if hours < 120:
         return (3000, 35000), (3500, 50000)
@@ -122,7 +124,10 @@ def train(root, nj=2, lda=None, sat=None):
     lda_label = "reused" if reuse else budgets[0]
     print(f"{hours:.2f} hours, LDA {lda_label}, SAT {budgets[-1]}, up to {nj} jobs", flush=True)
     script = Path(__file__).resolve().with_suffix(".sh")
-    kaldi_recipe.run(root, "bash", script, str(nj), *(str(n) for pair in budgets for n in pair))
+    args = [str(nj), *(str(n) for pair in budgets for n in pair)]
+    if not reuse and hours >= SHORT_SCHEDULE_HOURS:
+        args.insert(0, "--short")
+    kaldi_recipe.run(root, "bash", script, *args)
 
 
 def graph(root, lang, graphs=None):

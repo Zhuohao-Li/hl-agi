@@ -93,11 +93,32 @@ def test_training_pipeline_with_stubbed_kaldi(source):
         assert "--train-tree true" in call and "--context-width=3 --central-position=1" in call
         assert "run.pl --max-jobs-run 1" in call
     assert "2200 16000 data/train data/lang exp/ali" in lda
+    assert "--num-iters 24 --max-iter-inc 16 --realign-iters 7 14 20" in lda
     assert "--nj 3 --use-graphs true data/train data/lang exp/tri2" in align
     assert "2600 24000 data/train data/lang exp/tri2_ali" in sat
+    assert "--num-iters 25 --max-iter-inc 18 --realign-iters 7 14 21" in sat
+    assert (root / "exp/budgets").read_text() == "2200 16000 2600 24000\n"
     assert (root / "exp/sat/.complete").read_bytes() == (source / "train.sha256").read_bytes()
     with pytest.raises(subprocess.CalledProcessError):
         tree.train(root, sat=(3500, 50000))
+
+
+def test_large_two_stage_schedule_and_retry(source):
+    root = tree.workspace(source.parents[1], "en", name="deep")
+    stub_kaldi(root)
+    duration = root / "data/train/utt2dur"
+    duration.write_text("A 216000\n")  # Exactly 60 hours.
+    tree.train(root, nj=9)
+    tree.train(root, nj=3)
+    lda, align, sat = (root / "calls").read_text().splitlines()
+    assert "--num-iters 16 --max-iter-inc 10 --mllt-iters 2 5 9 --realign-iters 6 12" in lda
+    assert "--use-graphs true" in align
+    assert "--num-iters 18 --max-iter-inc 12 --fmllr-iters 2 5 10 --realign-iters 6 13" in sat
+    assert (root / "exp/sat/budgets").read_text() == "3000 35000 3500 50000 short-v1\n"
+    # Identical tree sizes still cannot resume across different schedules.
+    duration.write_text("A 215999\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        tree.train(root, lda=(3000, 35000), sat=(3500, 50000))
 
 
 def test_sat_only_from_corpus(source, monkeypatch):
@@ -136,6 +157,7 @@ def test_sat_only_from_corpus(source, monkeypatch):
     assert "train_sat.sh" in call and "--train-tree true" in call
     assert "--num-iters 17 --max-iter-inc 11 --realign-iters 6 13 --fmllr-iters 3 8 12" in call
     assert "4200 65000 data/train data/lang exp/ali" in call
+    assert (root / "exp/sat/budgets").read_text() == "4200 65000\n"
     with pytest.raises(ValueError, match="mode"):
         tree.workspace(base, "zh", "corpus", "context")
     with pytest.raises(ValueError, match="--lda"):
