@@ -16,6 +16,31 @@ def test_syntax_requires_lattice_calibration(tmp_path):
         small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_syntax=True)
 
 
+@pytest.mark.parametrize("clean460", [False, True])
+def test_grammar_uses_selected_training_transcripts_only(tmp_path, monkeypatch, clean460):
+    from experiments.asr import english_text, kaldi_clean_fit, kaldi_syntax_fit, small_lex
+
+    graph = tmp_path / "graph"
+    graph.mkdir()
+    monkeypatch.setattr(small_bundle, "BASE", tmp_path)
+    monkeypatch.setattr(small_lex, "_extension", lambda *args: ({"sample": 0},))
+    monkeypatch.setattr(english_text, "sentences", lambda: ["original transcripts"])
+
+    def larger(root):
+        assert root == tmp_path / kaldi_clean_fit.WORK
+        return iter(["more training words"])
+
+    def build(archive, wordfile, texts, *, temp_dir):
+        assert wordfile.read_text() == "sample 0\n"
+        return " ".join(texts).encode()
+
+    monkeypatch.setattr(kaldi_clean_fit, "transcripts", larger)
+    monkeypatch.setattr(kaldi_syntax_fit, "build", build)
+    small_bundle._pack_syntax(graph, tmp_path / "labels", clean460=clean460)
+    expected = b"more training words" if clean460 else b"original transcripts"
+    assert (graph / "syntax.bin").read_bytes() == expected
+
+
 @pytest.mark.parametrize("option", ["word_pairs", "english_syntax"])
 def test_training_tables_check_the_archive_before_packing(tmp_path, monkeypatch, option):
     from experiments.asr import kaldi_full

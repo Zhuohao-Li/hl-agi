@@ -71,17 +71,21 @@ def _pack_speaker(assets, name, *, clean460=False):
     (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
 
 
-def _pack_syntax(graph, labels):
+def _pack_syntax(graph, labels, *, clean460=False):
     """Use exactly the vocabulary that small_lex restores on a fresh host."""
     from . import english_text, kaldi_full, kaldi_syntax_fit, small_lex
 
     words, *_ = small_lex._extension(graph, labels)
+    if clean460:
+        from . import kaldi_clean_fit
+
+        texts = kaldi_clean_fit.transcripts(BASE / kaldi_clean_fit.WORK)
+    else:
+        texts = english_text.sentences()
     with TemporaryDirectory(dir=graph.parent) as tmp:
         wordfile = Path(tmp) / "words.txt"
         wordfile.write_text("".join(f"{w} {i}\n" for w, i in words.items()))
-        table = kaldi_syntax_fit.build(
-            kaldi_full.FOURGRAM, wordfile, english_text.sentences(), temp_dir=tmp
-        )
+        table = kaldi_syntax_fit.build(kaldi_full.FOURGRAM, wordfile, texts, temp_dir=tmp)
     (graph / "syntax.bin").write_bytes(table)
 
 
@@ -171,7 +175,11 @@ def build(
                     if calibration:
                         (assets / "en_graph/calibrate").write_text(calibration + "\n")
                     if english_syntax:
-                        _pack_syntax(assets / "en_graph", root / "data/lang_books/words.txt")
+                        _pack_syntax(
+                            assets / "en_graph",
+                            root / "data/lang_books/words.txt",
+                            clean460=clean460,
+                        )
                     if word_pairs:
                         small_lex.pack_pairs(
                             kaldi_full.FOURGRAM,
@@ -198,7 +206,9 @@ if __name__ == "__main__":
         "--calibrate-en", choices=("single", "fast"), help="Reweight complete English word lattices"
     )
     parser.add_argument(
-        "--english-syntax", action="store_true", help="Rerank alternatives using word classes"
+        "--english-syntax",
+        action="store_true",
+        help="Use class trigrams from the chosen English training split",
     )
     parser.add_argument(
         "--english-step",
