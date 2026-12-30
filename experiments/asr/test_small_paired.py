@@ -64,15 +64,26 @@ def test_development_replay(variant, lang, n, previous, isolated, offline):
 
 
 @pytest.mark.parametrize(
-    "lang,clips,n,previous,isolated,offline,speakers,new",
+    "variant,lang,clips,n,previous,isolated,offline,speakers,new",
     [
-        ("en", 2620, 52576, 6601, 5452, 5357, (40, 0, 0), (2230, 44501, 4597, 4547)),
-        ("zh", 7176, 104765, 17098, 13123, 12026, (20, 0, 0), (6786, 99050, 12382, 11347)),
+        ("adapted", "en", 2620, 52576, 6601, 5452, 5357, (40, 0, 0), (2230, 44501, 4597, 4547)),
+        (
+            "adapted",
+            "zh",
+            7176,
+            104765,
+            17098,
+            13123,
+            12026,
+            (20, 0, 0),
+            (6786, 99050, 12382, 11347),
+        ),
+        ("mmi", "en", 2620, 52576, 6601, 4934, 4839, (40, 0, 0), (2230, 44501, 4189, 4092)),
     ],
 )
-def test_full_adapted_results(lang, clips, n, previous, isolated, offline, speakers, new):
+def test_full_adapted_results(variant, lang, clips, n, previous, isolated, offline, speakers, new):
     directory = Path(__file__).parent
-    with (directory / f"adapted-official-{lang}.csv").open() as stream:
+    with (directory / f"{variant}-official-{lang}.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     with (directory / f"small-official-{lang}.csv").open() as stream:
         baseline = {(r["sample"], r["speaker"]): r for r in csv.DictReader(stream)}
@@ -101,29 +112,26 @@ def test_full_adapted_results(lang, clips, n, previous, isolated, offline, speak
     )
 
 
-def test_english_vocabulary_comparison_keeps_every_partition():
+@pytest.mark.parametrize(
+    "before,after,lang,n,solo,batch",
+    [
+        ("base-vocab", "adapted", "en", 52576, (5819, 5452, (33, 2, 5)), (5721, 5357, (33, 3, 4))),
+        ("adapted", "mmi", "en", 52576, (5452, 4934, (38, 1, 1)), (5357, 4839, (38, 0, 2))),
+    ],
+)
+def test_successive_versions_keep_every_partition(before, after, lang, n, solo, batch):
     directory = Path(__file__).parent
-    with (directory / "base-vocab-official-en.csv").open() as stream:
+    with (directory / f"{before}-official-{lang}.csv").open() as stream:
         base = list(csv.DictReader(stream))
-    with (directory / "adapted-official-en.csv").open() as stream:
+    with (directory / f"{after}-official-{lang}.csv").open() as stream:
         expanded = list(csv.DictReader(stream))
     fields = ("lang", "sample", "speaker", "clips", "reference", "previous")
     for old, new in zip(base, expanded, strict=True):
         assert all(old[k] == new[k] for k in fields)
         for mode in ("isolated", "offline"):
             new["base_" + mode] = old[mode]
-    assert impact(expanded, "en", "base_isolated", "isolated", grouped=True)[:4] == (
-        52576,
-        5819,
-        5452,
-        (33, 2, 5),
-    )
-    assert impact(expanded, "en", "base_offline", "offline", grouped=True)[:4] == (
-        52576,
-        5721,
-        5357,
-        (33, 3, 4),
-    )
+    assert impact(expanded, lang, "base_isolated", "isolated", grouped=True)[:4] == (n, *solo)
+    assert impact(expanded, lang, "base_offline", "offline", grouped=True)[:4] == (n, *batch)
 
 
 def test_mandarin_refinement_keeps_both_development_samples_separate():
