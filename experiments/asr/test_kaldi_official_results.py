@@ -24,6 +24,7 @@ def totals(rows):
     "lang,speakers,full,new,blind",
     [
         ("en", 40, (2620, 52576, 6254), (2230, 44501, 5254), (1761, 372, 185)),
+        ("zh", 20, (7176, 104765, 17090), (6786, 99050, 16144), (1220, 336, 187)),
     ],
 )
 def test_coverage_and_nested_blind_scores(lang, speakers, full, new, blind):
@@ -70,6 +71,7 @@ def test_coverage_and_nested_blind_scores(lang, speakers, full, new, blind):
 def test_sessions_are_balanced_and_first_utterances_match(lang, speakers, expected):
     rows = read("sessions", lang)
     assert len({r["id"] for r in rows}) == len(rows) == speakers * 24
+    assert {r["id"] for r in rows}.isdisjoint(r["id"] for r in read("blind", lang))
     groups = Counter()
     for i in range(0, len(rows), 3):
         triple = rows[i : i + 3]
