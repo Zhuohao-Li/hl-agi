@@ -143,13 +143,18 @@ def main():
     p.add_argument("--graphs", nargs="+", choices=("direct", "lm3", "words"))
     args = p.parse_args()
     base = args.base.resolve()
-    with (base / ".tree.lock").open("a") as lock:
+    # Keep the original lock for existing English runs. Mandarin can train
+    # concurrently, but graph compilation has a single shared memory budget.
+    training_lock = ".tree.lock" if args.lang == "en" else ".tree-zh.lock"
+    with (base / training_lock).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         root = workspace(base, args.lang, args.source, args.name)
         if args.stage in ("train", "all"):
             train(root, args.nj, args.lda, args.sat)
         if args.stage in ("graph", "all"):
-            graph(root, args.lang, args.graphs)
+            with (base / ".tree-graph.lock").open("a") as graph_lock:
+                fcntl.flock(graph_lock, fcntl.LOCK_EX)
+                graph(root, args.lang, args.graphs)
 
 
 if __name__ == "__main__":

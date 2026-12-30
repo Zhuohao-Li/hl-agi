@@ -1,4 +1,6 @@
+import fcntl
 import subprocess
+import sys
 
 import pytest
 
@@ -120,3 +122,29 @@ def test_scaled_budgets():
     assert tree.sizes(150)[1] == (4200, 65000)
     with pytest.raises(ValueError):
         tree.sizes(0)
+
+
+def test_parallel_languages_keep_original_english_lock(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(tree, "workspace", lambda base, lang, *args: lang)
+    monkeypatch.setattr(tree, "train", lambda lang, *args: calls.append(lang))
+
+    def run(lang, stage):
+        monkeypatch.setattr(sys, "argv", ["kaldi_tree", lang, stage, "--base", str(tmp_path)])
+        tree.main()
+
+    with (tmp_path / ".tree.lock").open("a") as old:
+        fcntl.flock(old, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            run("en", "train")
+        run("zh", "train")
+    assert calls == ["zh"]
+    assert not (tmp_path / ".tree-graph.lock").exists()
+
+    def check_graph_lock(*args):
+        with (tmp_path / ".tree-graph.lock").open("a") as lock, pytest.raises(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    monkeypatch.setattr(tree, "graph", check_graph_lock)
+    for lang in ("en", "zh"):
+        run(lang, "graph")
