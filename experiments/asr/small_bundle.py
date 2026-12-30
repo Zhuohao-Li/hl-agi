@@ -31,7 +31,7 @@ MODULES = (
 )
 
 
-def _write(app, assets):
+def _write(app, assets, *, max_bytes=None):
     """Store the sources verbatim and reject a package even one byte over budget."""
     from . import small_graph_storage, small_storage
 
@@ -49,7 +49,10 @@ def _write(app, assets):
                 name = f.relative_to(assets).as_posix()
                 content = small_graph_storage.store(name, f.read_bytes(), assets)
                 z.writestr(ZipInfo(name), small_storage.store(name, content))
-    return small_run.sizes(app)
+    counts = small_run.sizes(app)
+    if max_bytes is not None and counts.total() >= max_bytes:
+        raise ValueError(f"Package uses {counts.total()} bytes, must be below {max_bytes}")
+    return counts
 
 
 def _sat_paths(name, clean460):
@@ -135,9 +138,14 @@ def build(
     english_topic=None,
     english_previous=False,
     syntax_hours=None,
+    max_bytes=None,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
+    if max_bytes is not None and (
+        type(max_bytes) is not int or not 1 <= max_bytes <= small_run.LIMIT
+    ):
+        raise ValueError(f"--max-bytes must be an integer in [1, {small_run.LIMIT}]")
     if refine_zh and not adapted:
         raise ValueError("--refine-zh requires speaker bases")
     if english_curvature and not adapted:
@@ -250,7 +258,7 @@ def build(
             else:
                 codec.pack(root, assets / "zh_lm", budget=15_000_000)
         app = Path(tmp) / "model.pyz"
-        counts = _write(app, assets)
+        counts = _write(app, assets, max_bytes=max_bytes)
         app.replace(output)
     return counts
 
@@ -258,6 +266,9 @@ def build(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--max-bytes", type=int, help="Exclusive byte limit on the entire bilingual file"
+    )
     parser.add_argument(
         "--clean460", action="store_true", help="Use clean-460 English SAT and its speaker basis"
     )
@@ -331,6 +342,7 @@ if __name__ == "__main__":
     sizes = build(
         args.output,
         args.english_bytes,
+        max_bytes=args.max_bytes,
         adapted=not args.no_basis,
         lexicon=args.lexicon,
         mmi=args.mmi,

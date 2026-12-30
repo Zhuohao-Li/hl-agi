@@ -82,6 +82,32 @@ def test_training_tables_check_the_archive_before_packing(tmp_path, monkeypatch,
         )
 
 
+def test_stricter_limits_include_all_bytes_and_preserve_last_build(tmp_path, monkeypatch):
+    from experiments.asr import small_en, small_graph, small_zh
+
+    def skip(*args, **kwargs):
+        pass
+
+    app = tmp_path / "small.pyz"
+    monkeypatch.setattr(
+        small_bundle.small_recipes, "pack", lambda src, dest: dest.mkdir(parents=True)
+    )
+    for module in (small_en, small_zh, small_graph):
+        monkeypatch.setattr(module, "pack", skip)
+    monkeypatch.setattr(small_bundle.small_acoustic, "pack", lambda *_: b"model")
+    monkeypatch.setattr(small_bundle, "_pack_speaker", skip)
+    for limit in (0, -5, True, 1.25, small_run.LIMIT + 1):
+        with pytest.raises(ValueError, match="max-bytes"):
+            small_bundle.build(app, 1, max_bytes=limit)
+    size = small_bundle.build(app, 1, max_bytes=10_000_000).total()
+    assert app.stat().st_size == size
+    app.write_bytes(b"last working recognizer")
+    with pytest.raises(ValueError, match=f"below {size}"):
+        small_bundle.build(app, 1, max_bytes=size)
+    assert app.read_bytes() == b"last working recognizer"
+    assert small_bundle.build(app, 1, max_bytes=size + 1).total() == size
+
+
 def test_atomic_rebuild_cannot_relabel_prepared_assets(tmp_path, monkeypatch):
     from experiments.asr import small_en
 
