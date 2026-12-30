@@ -43,3 +43,18 @@ def test_sat_round_trip_and_fallback():
         storage.restore(name, packed[:-5])
     with pytest.raises(ValueError, match="Wrong"):
         storage.restore("zh_lm/suffix.kn", packed)
+
+
+@pytest.mark.parametrize("header", [b"", b"FML1" + bytes(range(80)) * 4])
+def test_speaker_basis_round_trip(header):
+    name = "acoustic/en.basis"
+    # Exercise every possible byte, including legacy data resembling HLR1.
+    raw = header + b"HLR1" + (bytes(range(256)) * 513)[4 : 80 * 40 * 41]
+    packed = storage.store(name, raw)
+    assert len(packed) < len(raw)
+    assert storage.restore(name, packed) == raw
+    assert storage.restore(name, raw) == raw
+    assert storage.store(name, packed) == packed
+    assert storage.store(name, raw[:-1]) == raw[:-1]
+    with pytest.raises(ValueError, match="Corrupt"):
+        storage.restore(name, packed[:-5])

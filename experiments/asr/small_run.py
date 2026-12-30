@@ -100,7 +100,7 @@ def prepare(app, work, langs, bin_dir, jobs=1):
                         path.chmod(0o755)
                 elif item in models or item.startswith(tuple(f"{lang}_" for lang in langs)):
                     path = Path(archive.extract(item, seeds))
-                    if item.endswith((".sat", ".kn")):
+                    if item.endswith((".sat", ".kn", ".basis")):
                         data = path.read_bytes()
                         restored = small_storage.restore(item, data)
                         if restored is not data:

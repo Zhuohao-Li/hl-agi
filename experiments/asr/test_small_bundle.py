@@ -323,9 +323,12 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
     (assets / "en_graph" / small_lex.NAME).write_bytes(b"new words")
     (assets / "en_graph/calibrate").write_text("fast\n")
     (assets / "en_graph/previous.bin").write_bytes(b"previous")
-    (assets / "acoustic/en.basis").write_bytes(b"basis")
+    basis = bytes(range(80)) * (40 * 41)
+    (assets / "acoustic/en.basis").write_bytes(basis)
     app = tmp_path / "extended.pyz"
     small_bundle._write(app, assets)
+    with ZipFile(app) as archive:
+        assert len(archive.read("acoustic/en.basis")) < len(basis)
     workspace = tmp_path / "expanded"
     root = workspace / "kaldi" / small_run.ROOTS["en"]
     events = []
@@ -351,7 +354,12 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
     monkeypatch.setattr(small_en, "unpack", lambda *args: events.append("lm"))
     monkeypatch.setattr(small_lex, "unpack", extend)
     monkeypatch.setattr(small_graph, "mkgraph", compile)
-    monkeypatch.setattr(small_adapt, "unpack", lambda *args: events.append("basis"))
+
+    def restore_basis(raw, path):
+        assert raw == basis
+        events.append("basis")
+
+    monkeypatch.setattr(small_adapt, "unpack", restore_basis)
     small_run.prepare(app, workspace, ["en"], tmp_path)
     assert events == ["sat", "grammar", "lm", "extend", "compile", "basis"]
     assert (root / "data/lang_fourgram/calibrate").read_text() == "fast\n"

@@ -1,4 +1,4 @@
-"""Losslessly store SAT streams and Mandarin n-gram lists inside the ASR bundle.
+"""Losslessly store SAT streams, speaker bases, and Mandarin n-gram lists inside the ASR bundle.
 
 The old codecs still consume the original representation. A suffix's next
 characters are ranked by the number of extensions already present in the
@@ -18,6 +18,27 @@ from . import small_sat_storage
 _MAGIC = b"HLR1"
 _SUFFIX = "zh_lm/suffix.kn"
 _SAT = {"acoustic/en.sat", "acoustic/zh.sat", "acoustic/tree.sat"}
+_BASIS = {"acoustic/en.basis", "acoustic/zh.basis", "acoustic/tree.basis"}
+_ROWS = 80
+_COUNT = _ROWS * 40 * 41
+
+
+def _known_basis(data):
+    return len(data) == _COUNT or (
+        len(data) == _COUNT + 4 * (_ROWS + 1) and data.startswith(b"FML1")
+    )
+
+
+def _basis(data, inverse=False):
+    # Group the same coordinate across directions. Zigzag signed bytes so
+    # small coefficients of both signs are adjacent. Leave FML1 scales alone.
+    x = np.frombuffer(data[-_COUNT:], "u1")
+    if inverse:
+        raw = ((x >> 1) ^ ((x & 1) * 255)).reshape(-1, _ROWS)
+    else:
+        signed = x.view("i1")
+        raw = ((signed << 1) ^ (signed >> 7)).reshape(_ROWS, -1)
+    return data[:-_COUNT] + raw.T.tobytes()
 
 
 def _degrees(x):
@@ -134,6 +155,8 @@ def store(name, data, *, bos=None):
         if not raw.startswith(b"SAT2"):
             return data
         payload = small_sat_storage.transform(raw)
+    elif name in _BASIS and _known_basis(data):
+        payload = _basis(data)
     elif name == _SUFFIX and data.startswith(b"KN4\x01"):
         raw = zlib.decompress(data[36:])
         # The packaged Kaldi vocabulary appends <s> and </s> after the lexicon.
@@ -151,12 +174,16 @@ def store(name, data, *, bos=None):
 
 def restore(name, data):
     """Return the original seed before any graph or acoustic-model setup."""
-    if not data.startswith(_MAGIC) or (name != _SUFFIX and name not in _SAT):
+    if name in _BASIS and _known_basis(data):
+        return data
+    if not data.startswith(_MAGIC) or (name != _SUFFIX and name not in _SAT and name not in _BASIS):
         return data
     try:
         payload = lzma.decompress(data[len(_MAGIC) :])
     except lzma.LZMAError as exc:
         raise ValueError("Corrupt ASR storage stream") from exc
+    if name in _BASIS and _known_basis(payload):
+        return _basis(payload, inverse=True)
     if name in _SAT and payload.startswith(small_sat_storage.MAGIC):
         return zlib.compress(small_sat_storage.transform(payload, inverse=True))
     if name in _SAT and payload.startswith(small_sat_storage.RELATIVE):
