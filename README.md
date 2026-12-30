@@ -6,7 +6,19 @@
 
 ## 普通话与英语 · 离线语音识别
 
-使用传统 Kaldi GMM-HMM 和手写规则，按开发集错误迭代声调建模、分词、语言模型重排和多路候选融合，全程不用神经网络。下表按每条录音独立处理，字错率和词错率越低越好。
+使用传统 Kaldi GMM-HMM 和手写规则，按开发集错误迭代发音、声学建模和候选重排。用标注数据估计统计参数，全程不用神经网络。完整测试逐句独立适配，错误率越低越好。
+
+| 语料 | 录音 | 全集结果 | 预留 80 句 · 原组合 → 最终方案 |
+| --- | ---: | ---: | ---: |
+| [LibriSpeech test-clean](experiments/asr/kaldi-official-en.csv) | 2,620 | **11.90% WER** | 21.12% → 10.51% |
+| [AISHELL-1 test](experiments/asr/kaldi-official-zh.csv) | 7,176 | **16.31% CER** | 27.54% → 15.33% |
+
+[完整报告和本地听写](experiments/asr/OFFICIAL.md) · [模型与规则对照](experiments/asr/CORPUS.md) · [短会话历史适配](experiments/asr/OFFICIAL.md#短会话适配)
+
+英文用 100.17 小时语音重建三音素树，采用单路四元重排。普通话用 149.78 小时训练清单，结合基频、说话人变换和双路候选。两种语言共用 40,086 字节的压缩 Python 客户端源码，英文与普通话的模型、解码图和语言表分别约 1,665 MiB 和 878 MiB，另需运行库。英文完整测试还未达到个位数 WER。
+
+<details>
+<summary>早期小样本结果和便携版</summary>
 
 | 公开分区抽样 | [上一版](experiments/asr/CLASSIC.md) | Kaldi SAT | 组合方案 |
 | --- | ---: | ---: | ---: |
@@ -20,6 +32,8 @@
 [听写实验与复现](experiments/asr/DICTATION.md) · [逐句记录](experiments/asr/dictation-fresh.csv) · [便携版](experiments/asr/POCKET.md) · [口令在线学习](experiments/asr/COMMANDS.md)
 
 早期轻量听写版的两种语言参数共 581,917 字节，连续听写仍有大量错误。个人词汇纠正可按需开启，跨说话人的收益还不稳定。另有便携版，压缩程序 6,890 字节，另需 NumPy 和语音包。
+
+</details>
 
 想亲自教一个口令，安装下方依赖后运行 `.venv/bin/python -m experiments.asr.serve`，再打开[本机声音词典](http://127.0.0.1:8765/)。[短词实验](experiments/asr/) 支持录音、导入文件和即时纠正，与连续语音分开计分。
 
