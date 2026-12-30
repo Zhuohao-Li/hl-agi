@@ -60,6 +60,10 @@ lattice-lmrescore() {
   test "$1" = '--lm-scale=-1.0' && test "$(cat "$3")" = old || return 1
   sed 's/old/removed/'
 }
+lattice-compose() {
+  test "$1 $3" = 'ark:- ark:-' && test "$(cat "$2")" = aliases || return 1
+  sed 's/removed/alias removed/'
+}
 lattice-lmrescore-const-arpa() {
   test "$1" = '--lm-scale=1.0' && test "$(cat "$3")" = full || return 1
   sed 's/removed/full/'
@@ -148,6 +152,12 @@ def test_rescore_from_direct_without_references(recipe):
     kaldi_full.main(["--root", str(recipe), "--split", "dev", "--fourgram"])
     assert (recipe / "exp/sat/decode_fourgram_dev/lat.2.gz").exists()
     assert (target / "lat.2.gz").exists()
+    (recipe / "data/lang_fourgram/aliases.fst").write_text("aliases")
+    for si in (False, True):
+        if si:
+            shutil.copytree(src, src.with_suffix(".si"))
+        scored = kaldi_full.rescore(recipe, "dev", fourgram=True, first_pass=si)
+        assert gzip.decompress((scored / "lat.2.gz").read_bytes()) == b"utt2 alias full\n"
     (lm / "words.txt").write_text("changed 1\n")
     with pytest.raises(ValueError, match="word IDs"):
         kaldi_full.rescore(recipe, "dev")

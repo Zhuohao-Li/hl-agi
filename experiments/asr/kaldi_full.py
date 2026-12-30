@@ -157,12 +157,19 @@ def build(root=BASE / "en", archive=None, *, fourgram=False) -> Path:
 
 # As in steps/lmrescore_const_arpa.sh, subtract the graph's original LM first.
 # Current OpenFst renamed --project_output=true to --project_type=output.
-_RESCORE = """
+def _rescore_script(*, aliases=False):
+    # Apply pronunciations and exact word joins only after removing the old
+    # grammar. The new four-gram must score the replacement sequence.
+    alternatives = '\n    lattice-compose ark:- "$5" ark:- |' if aliases else ""
+    return f"""
 gzip -dc "$1" |
-    lattice-lmrescore --lm-scale=-1.0 ark:- "$2" ark:- |
+    lattice-lmrescore --lm-scale=-1.0 ark:- "$2" ark:- |{alternatives}
     lattice-lmrescore-const-arpa --lm-scale=1.0 ark:- "$3" ark:- |
     gzip -c > "$4"
 """
+
+
+_RESCORE = _rescore_script()
 
 
 def rescore(root, split, old_lang="books", *, fourgram=False, first_pass=False) -> Path:
@@ -184,12 +191,15 @@ def rescore(root, split, old_lang="books", *, fourgram=False, first_pass=False) 
     if jobs < 1:
         raise ValueError("Expected at least one lattice job")
     target.mkdir(exist_ok=True)
+    aliases = new / "aliases.fst"
+    extra = (aliases,) if fourgram and aliases.is_file() else ()
+    script = _rescore_script(aliases=True) if extra else _RESCORE
     with TemporaryDirectory(dir=target) as tmp:
         projected = Path(tmp) / "old.fst"
         _run(root, 'fstproject --project_type=output "$1" "$2"', old / "G.fst", projected)
         for i in range(1, jobs + 1):
             name = f"lat.{i}.gz"
-            _run(root, _RESCORE, source / name, projected, new / "G.carpa", Path(tmp) / name)
+            _run(root, script, source / name, projected, new / "G.carpa", Path(tmp) / name, *extra)
         for i in range(1, jobs + 1):
             name = f"lat.{i}.gz"
             (Path(tmp) / name).replace(target / name)
