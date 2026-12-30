@@ -56,9 +56,14 @@ def _sat_paths(name, clean460):
     """Keep the transform source paired with the selected pre-MMI model."""
     # The expanded English graph copies the model but not the training archives.
     if name == "en" and clean460:
-        from . import kaldi_clean_fit
+        from . import kaldi_clean_fit, kaldi_variants
 
         sat = kaldi_clean_fit.completed_sat(BASE)
+        lang = BASE / kaldi_clean_fit.WORK / "data/lang"
+        if (sat / "phones.txt").read_bytes() != (lang / "phones.txt").read_bytes():
+            raise ValueError("Training phone IDs changed after the clean-460 fit")
+        # The deployment lexicon can change independently of the training snapshot.
+        kaldi_variants.check_phones(lang, BASE / small_run.ROOTS["en"] / "data/lang_books")
         return sat, sat
     model = BASE / small_run.ROOTS[name] / "exp/sat"
     source = BASE / "deep/en/exp/sat" if name == "en" else model

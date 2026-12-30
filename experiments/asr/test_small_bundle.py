@@ -228,9 +228,23 @@ def test_speaker_basis_comes_from_matching_training_run(tmp_path, monkeypatch):
     clean.mkdir(parents=True)
     for path in (clean / ".complete", root / "train.sha256"):
         path.write_text(kaldi_clean_fit.COMBINED + "\n")
+    lang = root / "data/lang"
+    deploy = tmp_path / small_run.ROOTS["en"] / "data/lang_books"
+    for folder in (lang, deploy):
+        folder.mkdir(parents=True)
+        (folder / "topo").write_text("topology")
+        (folder / "phones.txt").write_text("a 1\n")
+    (clean / "phones.txt").write_text("a 1\n")
+    (deploy / "phones.txt").write_text("a 1\n#0 2\n")
     (clean / "trans.1").write_bytes(b"new speakers")
     small_bundle._pack_speaker(assets, "en", clean460=True)
     assert (assets / "acoustic/en.basis").read_bytes() == b"new speakers"
+    (deploy / "topo").write_text("different")
+    with pytest.raises(ValueError, match="topology"):
+        small_bundle._sat_paths("en", True)
+    (clean / "phones.txt").write_text("a 2\n")
+    with pytest.raises(ValueError, match="Training phone IDs"):
+        small_bundle._sat_paths("en", True)
 
 
 def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeypatch):
