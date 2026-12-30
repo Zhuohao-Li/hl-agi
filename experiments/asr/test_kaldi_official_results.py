@@ -58,3 +58,28 @@ def test_coverage_and_nested_blind_scores(lang, speakers, full, new, blind):
         r["speaker"]: {k: int(r[k]) for k in ("clips", "reference", "final")}
         for r in groups["blind"]
     }
+
+
+@pytest.mark.parametrize(
+    "lang,speakers,expected",
+    [
+        ("en", 40, [(6867, 778, 778), (7113, 778, 730), (6565, 830, 736)]),
+        ("zh", 20, [(2372, 504, 504), (2382, 456, 326), (2266, 441, 279)]),
+    ],
+)
+def test_sessions_are_balanced_and_first_utterances_match(lang, speakers, expected):
+    rows = read("sessions", lang)
+    assert len({r["id"] for r in rows}) == len(rows) == speakers * 24
+    groups = Counter()
+    for i in range(0, len(rows), 3):
+        triple = rows[i : i + 3]
+        (speaker,) = {identify(lang, r["id"])[1] for r in triple}
+        groups[speaker] += 1
+        assert [int(r["position"]) for r in triple] == [1, 2, 3]
+        assert triple[0]["isolated"] == triple[0]["history"]
+    assert len(groups) == speakers and set(groups.values()) == {8}
+    for j, target in enumerate(expected):
+        assert (
+            tuple(sum(int(r[k]) for r in rows[j::3]) for k in ("reference", "isolated", "history"))
+            == target
+        )
