@@ -63,6 +63,7 @@ def test_development_replay(variant, lang, n, previous, isolated, offline):
     "lang,clips,n,previous,isolated,offline,speakers,new",
     [
         ("en", 2620, 52576, 6601, 5452, 5357, (40, 0, 0), (2230, 44501, 4597, 4547)),
+        ("zh", 7176, 104765, 17098, 13123, 12026, (20, 0, 0), (6786, 99050, 12382, 11347)),
     ],
 )
 def test_full_adapted_results(lang, clips, n, previous, isolated, offline, speakers, new):
