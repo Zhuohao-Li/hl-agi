@@ -18,6 +18,16 @@ from .speech import CACHE
 
 FOURGRAM = CACHE / "full_lm/4-gram.arpa.gz"
 
+
+def english_root(base, system):
+    """Use the graph whose symbol table matches this fit's four-gram archive."""
+    if system == "tree":
+        return Path(base) / "tree/en"
+    if system not in ("scale", "wide", "deep"):
+        raise ValueError("Unknown English acoustic system")
+    return Path(base) / "variants/en" / ("" if system == "scale" else system) / "expand"
+
+
 # Source checksums published at https://www.openslr.org/resources/11/checksum.md5
 CHECKSUMS = {
     "3-gram.pruned.1e-7.arpa.gz": "9a0f1325bcaf3a0f7b7be4be10823c2a",

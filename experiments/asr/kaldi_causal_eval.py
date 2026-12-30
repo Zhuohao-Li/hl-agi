@@ -37,7 +37,7 @@ def sessions(lang, split, ids):
 def evaluate(lang, split, base=BASE, system="scale", *, fourgram=False):
     if lang not in ("zh", "en") or split not in SIZES:
         raise ValueError("Expected zh or en and dev or confirm")
-    root = kaldi_causal.acoustic_root(base, lang, system)
+    root = kaldi_causal.acoustic_root(base, lang, system, fourgram=fourgram)
     data = base / lang / "data" / split
     ids = kaldi_audit._table(data / "id_map.tsv")
     groups = sessions(lang, split, ids)

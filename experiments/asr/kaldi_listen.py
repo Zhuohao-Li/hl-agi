@@ -193,10 +193,7 @@ def transcribe(
     with TemporaryDirectory(prefix="kaldi-listen-") as temp:
         work = Path(temp) / lang
         if lm in ("expanded", "fourgram"):
-            variant = system if system and system != "scale" else ""
-            source = Path(base) / "variants/en" / variant / "expand"
-            if system == "tree":
-                source = Path(base) / "tree/en"
+            source = kaldi_full.english_root(base, system or "scale")
             rows = _ensemble(work, source, lang, wav, mode=lm, voxforge=Path(base) / "voxforge")
         elif lm in ("scaled", "gated", "news", "charlm", "blend"):
             default = "wide" if lm == "blend" else kaldi_scaled.SYSTEM[lang]

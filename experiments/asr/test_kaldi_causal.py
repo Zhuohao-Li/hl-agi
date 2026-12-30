@@ -13,6 +13,9 @@ from experiments.asr import kaldi_causal as causal
 def test_acoustic_root_uses_the_matching_graph(tmp_path):
     assert causal.acoustic_root(tmp_path, "zh", "corpus") == tmp_path / "corpus/zh"
     assert causal.acoustic_root(tmp_path, "en", "deep") == tmp_path / "variants/en/deep/expand"
+    assert causal.acoustic_root(tmp_path, "en", "wide") == tmp_path / "wide/en"
+    expanded = causal.acoustic_root(tmp_path, "en", "wide", fourgram=True)
+    assert expanded == tmp_path / "variants/en/wide/expand"
     for system in ("deep", "../en", "mmi"):
         with pytest.raises(ValueError, match="Unsupported"):
             causal.acoustic_root(tmp_path, "zh", system)
@@ -87,7 +90,8 @@ def test_only_explicit_wavs_and_only_last_result(
     visited = []
 
     def run(work, root, script, language):
-        assert root == tmp_path / "scale" / lang and language == lang
+        folder = "variants/en/expand" if lang == "en" and fourgram else f"scale/{lang}"
+        assert root == tmp_path / folder and language == lang
         assert script == causal._FEATURES
         visited.append(work)
         assert (work / "wav.scp").read_text() == "".join(f"{k} {k}.wav\n" for k in keys)

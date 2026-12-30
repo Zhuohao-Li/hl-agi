@@ -16,7 +16,7 @@ from .kaldi_score import transcripts
 from .kaldi_setup import BASE
 
 
-def acoustic_root(base, lang, system):
+def acoustic_root(base, lang, system, *, fourgram=False):
     """Resolve a direct graph without silently falling back to the pilot model."""
     options = {
         "en": ("scale", "tree", "wide", "deep"),
@@ -24,8 +24,8 @@ def acoustic_root(base, lang, system):
     }
     if system not in options.get(lang, ()):
         raise ValueError("Unsupported acoustic model for this language")
-    if system == "deep":
-        return Path(base) / "variants/en/deep/expand"
+    if lang == "en" and (fourgram or system == "deep"):
+        return kaldi_full.english_root(base, system)
     return Path(base) / system / lang
 
 
@@ -165,7 +165,7 @@ def transcribe(lang, wav, *, history=(), base=BASE, system="scale", fourgram=Fal
     files = [Path(path).resolve(strict=True) for path in (*history, wav)]
     if len(set(files)) != len(files):
         raise ValueError("Recordings must be distinct")
-    root = acoustic_root(base, lang, system)
+    root = acoustic_root(base, lang, system, fourgram=fourgram)
     with TemporaryDirectory(prefix="kaldi-audio-") as tmp:
         work = Path(tmp)
         keys = []
