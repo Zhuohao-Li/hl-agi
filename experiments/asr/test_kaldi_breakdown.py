@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from experiments.asr import kaldi_breakdown as report
-from experiments.asr import kaldi_official
+from experiments.asr import kaldi_data, kaldi_official
 
 
 def test_verified_export_and_nested_blind_count(tmp_path, monkeypatch):
@@ -45,3 +45,62 @@ def test_compare_by_true_corpus_id():
         report.paired([after], [{**before, "reference": 2}])
     with pytest.raises(ValueError, match="Incomplete"):
         report.paired([after], [])
+    with pytest.raises(ValueError, match="Duplicate"):
+        report.paired([after, after], [before])
+
+
+@pytest.fixture
+def official(tmp_path, monkeypatch):
+    rows = [(tmp_path / f"{i}.wav", "Cat", "en", f"1-2-{i}") for i in range(2)]
+    monkeypatch.setattr(kaldi_official, "records", lambda lang: rows)
+    kaldi_official._write(tmp_path, "en", rows)
+    return tmp_path / "en/data/official"
+
+
+def test_before_and_after_feature_extraction(tmp_path, official):
+    ids = report.verify_export(tmp_path, "en")
+    assert list(ids.values()) == ["1-2-0", "1-2-1"]
+    with pytest.raises(ValueError, match="feats.scp"):
+        report.verify_export(tmp_path, "en", require_features=True)
+    (official / "feats.scp").write_text("".join(f"{u} feature\n" for u in ids))
+    with pytest.raises(ValueError, match="cmvn.scp"):
+        report.verify_export(tmp_path, "en")
+    cmvn = official / "cmvn.scp"
+    cmvn.write_text("".join(f"{u.rsplit('-', 1)[0]} stats\n" for u in ids))
+    assert report.verify_export(tmp_path, "en", require_features=True) == ids
+    cmvn.write_text(cmvn.read_text().replace("0001", "0002"))
+    with pytest.raises(ValueError, match="cmvn.scp"):
+        report.verify_export(tmp_path, "en")
+
+
+@pytest.mark.parametrize("name", ["utt2spk", "spk2utt"])
+def test_mismatched_groups_with_same_number_of_keys(tmp_path, official, name):
+    path = official / name
+    keys, values = zip(*(line.split() for line in path.read_text().splitlines()), strict=True)
+    path.write_text(f"{keys[0]} {values[1]}\n{keys[1]} {values[0]}\n")
+    with pytest.raises(ValueError, match="independent"):
+        report.verify_export(tmp_path, "en")
+
+
+def test_extra_record_with_reused_speaker(tmp_path, official):
+    for name in ("utt2spk", "wav.scp", "text", "id_map.tsv"):
+        path = official / name
+        path.write_text(path.read_text() + "extra official-en-0000\n")
+    with pytest.raises(ValueError, match="number"):
+        report.verify_export(tmp_path, "en")
+
+
+def test_blind_rejects_missing_keys_and_same_length_label_swap(tmp_path, monkeypatch):
+    rows = [(tmp_path / "a.wav", "甲乙", "zh", "zh-0000")]
+    monkeypatch.setattr(report.kaldi_blind, "records", lambda: rows)
+    kaldi_data.write_rows(
+        "zh", tmp_path / "zh", "blind", [(rows[0][0], "甲乙", "blind-zh-000", "zh-0000")]
+    )
+    baseline = [("seed", {"blind-zh-000-000000": []})]
+    assert report.checked_blind(tmp_path, "zh", iter(baseline)) == baseline
+    with pytest.raises(ValueError, match="Incomplete"):
+        report.checked_blind(tmp_path, "zh", baseline + [("second", {})])
+    text = tmp_path / "zh/data/blind/text"
+    text.write_text(text.read_text().replace("甲", "乙"))
+    with pytest.raises(ValueError, match="source"):
+        report.checked_blind(tmp_path, "zh", baseline)
