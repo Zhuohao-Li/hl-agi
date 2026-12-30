@@ -2,6 +2,7 @@
 
 import math
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -122,15 +123,17 @@ def fourgram_sources(root):
     return {Source(root, "fourgram", 18): 2, Source(root, "vox"): 1, Source(root, "adapt"): 1}
 
 
-def _decode_scaled(root, work, inputs, weights, words):
+def _decode_scaled(root, work, inputs, weights, words, *, posteriors=None):
     """Blend scaled, sorted SCPs with shared word IDs and verify every contribution."""
     if not inputs or len(inputs) != len(weights):
         raise ValueError("Expected one weight per lattice system")
     keys = inputs[0][1]
     if any(other != keys for _, other in inputs):
         raise ValueError("Lattice systems contain different utterance IDs")
+    # Optional statistics use the same word IDs as the supplied archives.
+    extra = "" if posteriors is None else " ark:/dev/null " + shlex.quote(f"ark,t:{posteriors}")
     if len(inputs) == 1:
-        command = 'lattice-mbr-decode "$1" ark,t:-'
+        command = 'lattice-mbr-decode "$1" ark,t:-' + extra
         result = _run(root, command, inputs[0][0], stdout=subprocess.PIPE)
     else:
         # Isolate combine's diagnostics from the concurrent MBR process. Keep
@@ -138,7 +141,7 @@ def _decode_scaled(root, work, inputs, weights, words):
         command = (
             "weights=$1; log=$2; shift 2; "
             'lattice-combine --lat-weights="$weights" "$@" ark:- 2>"$log" | '
-            "lattice-mbr-decode ark:- ark,t:-"
+            "lattice-mbr-decode ark:- ark,t:-" + extra
         )
         ratios = ":".join(map(str, weights))
         with NamedTemporaryFile("r", dir=work, errors="replace") as log:

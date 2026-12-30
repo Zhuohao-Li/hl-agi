@@ -179,13 +179,25 @@ def test_edit_distance_extends_past_machine_word():
             assert fit._distances(seq)(other) == edits(seq, other)
 
 
-def test_native_pipeline_without_labels_then_offline_fit(recipe, monkeypatch):
+@pytest.mark.parametrize("syntax", [False, True])
+def test_native_pipeline_without_labels_then_offline_fit(recipe, monkeypatch, syntax):
     local = kaldi_setup.BASE / "env/bin"
     if (local / "lattice-expand-ngram").is_file():
         monkeypatch.setenv("PATH", str(local), prepend=":")
     if not shutil.which("lattice-expand-ngram"):
         pytest.skip("Requires local Kaldi")
     (recipe / "path.sh").write_text("export LC_ALL=C\n")
+    if syntax:
+        from experiments.asr.kaldi_syntax import encode
+
+        table = encode(
+            recipe / "data/lang_books/words.txt",
+            np.arange(7),
+            np.full(7, -15.0),
+            np.zeros((7, 7)),
+            np.zeros((7, 7, 7)),
+        )
+        (recipe / "data/lang_fourgram/syntax.bin").write_bytes(table)
     monkeypatch.setattr(rank.kaldi_gate, "by_utterance", lambda *_: {"u": True})
     sat = recipe / "exp/sat/decode_fourgram_tiny"
     sat.mkdir(parents=True)

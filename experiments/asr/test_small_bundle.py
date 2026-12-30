@@ -11,6 +11,11 @@ import pytest
 from experiments.asr import kaldi_listen, small_bundle, small_run
 
 
+def test_syntax_requires_lattice_calibration(tmp_path):
+    with pytest.raises(ValueError, match="--calibrate-en"):
+        small_bundle.build(tmp_path / "model.pyz", 48_000_000, english_syntax=True)
+
+
 def _assets(path):
     for name in (
         "recipes/egs/wsj/s5/utils/mkgraph.sh",

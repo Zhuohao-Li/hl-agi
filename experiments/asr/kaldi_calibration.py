@@ -305,20 +305,37 @@ def rerank(root, split, baseline, *, fast=True):
         raise ValueError("Expected every gated utterance")
     if not any(active.values()):
         return dict(baseline)
-    words = kaldi_score._words(root / "data/lang_books/words.txt")
+    wordfile = root / "data/lang_books/words.txt"
+    words = kaldi_score._words(wordfile)
     lex = _lex(root / "data/lang_books", words)
     lm = _lm(root / "data/lang_fourgram/G.carpa")
+    grammar = None
+    table = root / "data/lang_fourgram/syntax.bin"
+    if table.is_file():
+        from .kaldi_syntax import Syntax
+
+        grammar = Syntax(table.read_bytes(), wordfile, lm)
+
+    def decode(inputs, weights):
+        if grammar is None:
+            result = kaldi_fusion._decode_scaled(root, work, inputs, weights, words)
+            return result, result
+        stats = work / "posteriors"
+        plain = kaldi_fusion._decode_scaled(root, work, inputs, weights, words, posteriors=stats)
+        return plain, grammar.rerank(stats, words, plain)
+
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         sat, keys, frames = _prepare(root, split, work, lm, lex)
         if frames.keys() != active.keys():
             raise ValueError("Unmatched SAT utterances")
-        labels = kaldi_fusion._decode_scaled(root, work, [(f"scp:{sat}", keys)], [1], words)
-        rapid = {k for k in active if fast and active[k] and _fast(labels[k], frames[k])}
+        first, labels = decode([(f"scp:{sat}", keys)], [1])
+        # Use the original MBR sequence for routing, before any grammar changes.
+        rapid = {k for k in active if fast and active[k] and _fast(first[k], frames[k])}
         if rapid:
             si, selected, _ = _prepare(root, split, work, lm, lex, first_pass=True, subset=rapid)
             lines = sat.read_bytes().splitlines(keepends=True)
             sat.write_bytes(b"".join(row for row in lines if row.split()[0] in selected))
             pair = [(f"scp:{sat}", kaldi_fusion._ordered_index(sat)), (f"scp:{si}", selected)]
-            labels.update(kaldi_fusion._decode_scaled(root, work, pair, [0.8, 0.2], words))
+            labels.update(decode(pair, [0.8, 0.2])[1])
     return {k: labels[k] if adapted else baseline[k] for k, adapted in active.items()}

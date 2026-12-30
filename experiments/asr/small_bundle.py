@@ -12,6 +12,7 @@ MODULES = (
     *kaldi_pack.MODULES,
     "kaldi_calibration",
     "kaldi_lm",
+    "kaldi_syntax",
     "small_acoustic",
     "small_adapt",
     "small_context",
@@ -59,6 +60,20 @@ def _pack_speaker(assets, name):
     (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
 
 
+def _pack_syntax(graph, labels):
+    """Use exactly the vocabulary that small_lex restores on a fresh host."""
+    from . import english_text, kaldi_full, kaldi_syntax_fit, small_lex
+
+    words, *_ = small_lex._extension(graph, labels)
+    with TemporaryDirectory(dir=graph.parent) as tmp:
+        wordfile = Path(tmp) / "words.txt"
+        wordfile.write_text("".join(f"{w} {i}\n" for w, i in words.items()))
+        table = kaldi_syntax_fit.build(
+            kaldi_full.FOURGRAM, wordfile, english_text.sentences(), temp_dir=tmp
+        )
+    (graph / "syntax.bin").write_bytes(table)
+
+
 def build(
     output,
     english_bytes,
@@ -73,6 +88,7 @@ def build(
     english_predictive=False,
     english_step=None,
     calibration=None,
+    english_syntax=False,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -80,6 +96,8 @@ def build(
         raise ValueError("--refine-zh requires speaker bases")
     if word_pairs and lexicon is None:
         raise ValueError("--word-pairs requires --lexicon")
+    if english_syntax and calibration is None:
+        raise ValueError("--english-syntax requires --calibrate-en")
     if calibration is not None and (
         calibration not in ("single", "fast") or lexicon is None or not adapted
     ):
@@ -136,6 +154,8 @@ def build(
                     )
                     if calibration:
                         (assets / "en_graph/calibrate").write_text(calibration + "\n")
+                    if english_syntax:
+                        _pack_syntax(assets / "en_graph", root / "data/lang_books/words.txt")
                     if word_pairs:
                         from . import kaldi_full
 
@@ -159,6 +179,9 @@ if __name__ == "__main__":
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
     parser.add_argument(
         "--calibrate-en", choices=("single", "fast"), help="Reweight complete English word lattices"
+    )
+    parser.add_argument(
+        "--english-syntax", action="store_true", help="Rerank alternatives using word classes"
     )
     parser.add_argument(
         "--english-step",
@@ -199,5 +222,6 @@ if __name__ == "__main__":
         english_predictive=args.english_predictive,
         english_step=args.english_step,
         calibration=args.calibrate_en,
+        english_syntax=args.english_syntax,
     )
     print(dict(sizes), sizes.total(), "bytes")
