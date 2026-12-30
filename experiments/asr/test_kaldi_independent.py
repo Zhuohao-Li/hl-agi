@@ -48,6 +48,7 @@ def test_invalid_sources_do_not_start_processes(example, name, value, monkeypatc
 def test_same_wav_at_different_positions_has_identical_features_and_cmvn(example):
     data, dest, config = example
     independent.prepare(data, dest, config)
+    independent.verify(dest)
     for name in ("feats", "cmvn"):
         scp = independent._table(dest / f"{name}.scp")
         (a, start), (b, middle) = [v.rsplit(":", 1) for v in scp.values()]
@@ -57,6 +58,14 @@ def test_same_wav_at_different_positions_has_identical_features_and_cmvn(example
         assert archive[int(start) : int(middle) - int(start)] == archive[int(middle) :]
     with pytest.raises(FileExistsError):
         independent.prepare(data, dest, config)
+    for name in ("feats.scp", "feats.ark", "cmvn.scp", "cmvn.ark", "source.sha256"):
+        path = dest / name
+        prior = path.read_bytes()
+        path.write_bytes(prior + b"x")
+        with pytest.raises(ValueError, match="changed independent"):
+            independent.verify(dest)
+        path.write_bytes(prior)
+    independent.verify(dest)
     assert independent.prepare(data, dest, config, reuse=True) == dest
     original = config.read_bytes()
     config.write_text("--use-energy=true\n")

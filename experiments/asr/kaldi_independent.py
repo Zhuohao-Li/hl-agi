@@ -64,6 +64,21 @@ def _digest(wavs, config, pitch_config=None):
     return result.hexdigest()
 
 
+def _archives(folder):
+    """Bind the produced matrices, statistics and byte offsets to their WAVs."""
+    result = hashlib.sha256((folder / "source.sha256").read_bytes())
+    for name in ("feats.scp", "feats.ark", "cmvn.scp", "cmvn.ark"):
+        with (folder / name).open("rb") as stream:
+            result.update(hashlib.file_digest(stream, "sha256").digest())
+    return result.hexdigest()
+
+
+def verify(folder):
+    stamp = folder / "archives.sha256"
+    if not stamp.is_file() or stamp.read_text().strip() != _archives(folder):
+        raise ValueError("Missing or changed independent feature archives")
+
+
 def prepare(data, target, config, *, pitch_config=None, reuse=False):
     """Preserve anonymized IDs. Never import annotations or existing features."""
     if not reuse and (target.exists() or target.is_symlink()):
@@ -161,5 +176,6 @@ def prepare(data, target, config, *, pitch_config=None, reuse=False):
         if _digest(wavs, config, pitch_config) != digest:
             raise ValueError("Inputs changed while extracting features")
         (work / "source.sha256").write_text(digest + "\n")
+        (work / "archives.sha256").write_text(_archives(work) + "\n")
         work.rename(target)
     return target

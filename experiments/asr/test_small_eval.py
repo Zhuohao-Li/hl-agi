@@ -445,3 +445,34 @@ def test_package_matches_cache_code_and_listen_mode(tmp_path, single):
     ready.write_text(f"{small_run._key(app)} {flags}\n")
     with pytest.raises(ValueError, match="Different decoder source"):
         bench._release(app, base, "zh", False, False)
+
+
+def test_shared_independent_features_do_not_share_model_search(tmp_path, monkeypatch):
+    from experiments.asr import kaldi_independent
+
+    base, lang, split, work = setup(tmp_path, "en", monkeypatch)
+    cache = tmp_path / "features"
+    shutil.copytree(bench.BASE / lang / "data" / split, cache)
+    with pytest.raises(ValueError, match="requires --per-wav"):
+        bench.recognize(base, lang, split, work, nj=1, stage="decode", feature_cache=cache)
+
+    def reuse(data, target, config, *, reuse, **kwargs):
+        assert reuse and target.samefile(cache)
+        return cache
+
+    calls = []
+    monkeypatch.setattr(kaldi_independent, "prepare", reuse)
+    monkeypatch.setattr(kaldi_independent, "verify", lambda p: calls.append(p))
+    for target in (work, tmp_path / "new"):
+        bench.recognize(
+            base, lang, split, target, nj=1, stage="decode", per_wav=True, feature_cache=cache
+        )
+        assert (target / "per-wav").samefile(cache)
+        # Each new model must run its own SI and SAT searches.
+        assert not (target / "primary/exp/sat/decode_direct_confirm.si").is_symlink()
+        (base / bench.PRIMARY[lang] / "exp/sat/final.alimdl").write_text("new alignment")
+    assert calls == [cache, cache]
+    with pytest.raises(ValueError, match="Wrong independent"):
+        bench.recognize(
+            base, lang, split, work, nj=1, stage="score", per_wav=True, feature_cache=tmp_path
+        )

@@ -240,6 +240,7 @@ def recognize(
     sessions=False,
     first_pass=None,
     per_wav=False,
+    feature_cache=None,
 ):
     if lang not in PRIMARY or split not in SPLITS or nj < 1:
         raise ValueError("Expected a language, evaluation split and positive job count")
@@ -252,7 +253,18 @@ def recognize(
         raise ValueError("First-pass reuse requires a new isolated decode")
     data = BASE / lang / "data" / split
     return _search(
-        base, data, lang, split, work, nj, stage, blend, sessions, first_pass, per_wav=per_wav
+        base,
+        data,
+        lang,
+        split,
+        work,
+        nj,
+        stage,
+        blend,
+        sessions,
+        first_pass,
+        per_wav=per_wav,
+        feature_cache=feature_cache,
     )
 
 
@@ -286,12 +298,15 @@ def _search(
     first_pass=None,
     *,
     per_wav=False,
+    feature_cache=None,
 ):
     """Share the reference-free search and provenance checks with dev-clean."""
     models = {"primary": base / PRIMARY[lang]}
     if blend:
         models["secondary"] = base / "tree/zh"
     stamp = work / "decode.json"
+    if feature_cache is not None and (not per_wav or first_pass is not None):
+        raise ValueError("--feature-cache requires --per-wav without --first-pass")
     if per_wav:
         from . import kaldi_independent
 
@@ -299,12 +314,18 @@ def _search(
             raise ValueError("--per-wav requires isolated speech")
         if first_pass:
             kaldi_refresh.link(first_pass / "per-wav", work / "per-wav")
+        if feature_cache is not None:
+            kaldi_independent.verify(feature_cache)
+            if stage != "score":
+                kaldi_refresh.link(feature_cache, work / "per-wav")
+            elif not feature_cache.samefile(work / "per-wav"):
+                raise ValueError("Wrong independent feature cache")
         data = kaldi_independent.prepare(
             data,
             work / "per-wav",
             models["primary"] / "conf/mfcc.conf",
             pitch_config=models["primary"] / "conf/pitch.conf" if lang == "zh" else None,
-            reuse=stage == "score" or first_pass is not None,
+            reuse=stage == "score" or first_pass is not None or feature_cache is not None,
         )
     if sessions:
         data = _session_data(models["primary"], data, lang, work, reuse=stage == "score")
@@ -459,6 +480,11 @@ def main():
         help="Extract MFCC and optional Mandarin pitch separately for each WAV",
     )
     p.add_argument("--first-pass", type=Path, help="Reuse verified isolated SI lattices only")
+    p.add_argument(
+        "--feature-cache",
+        type=Path,
+        help="Reuse the checked per-wav directory of a previous run across different models",
+    )
     p.add_argument("--nj", type=int, default=8)
     p.add_argument("--work", type=Path, help="Keep the new decoder workspace for inspection")
     p.add_argument("--stage", choices=("decode", "score", "both"), default="both")
@@ -499,6 +525,7 @@ def main():
             sessions=args.sessions,
             first_pass=args.first_pass,
             per_wav=args.per_wav,
+            feature_cache=args.feature_cache,
         )
         if hyps is None:
             print(f"Recorded {args.lang} {args.split} decode in {work}")
