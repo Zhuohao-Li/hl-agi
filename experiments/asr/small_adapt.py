@@ -13,6 +13,7 @@ import numpy as np
 _DIM, _RANK = 40, 80
 _WIDTH = _DIM * (_DIM + 1)
 _MATRIX = b"\0BFM " + struct.pack("<BIBI", 4, _DIM, 4, _DIM + 1)
+_SCALED = b"FML1"
 
 
 def _transforms(sat):
@@ -45,22 +46,41 @@ def pack(sat):
     _, values, vectors = np.linalg.svd(delta, full_matrices=False)
     if values[_RANK - 1] <= values[0] * 1e-10:
         raise ValueError("Insufficient speaker variation")
-    directions = vectors[:_RANK]
-    # Resolve arbitrary SVD signs and use each vector's full int8 range. Its
-    # norm is known, so we can restore the scale without any side information.
-    peaks = np.argmax(np.abs(directions), axis=1)
-    scales = directions[np.arange(_RANK), peaks]
-    return np.rint(127 * directions / scales[:, None]).astype("i1").tobytes()
+    return encode(vectors[:_RANK], unit_norm=True)
+
+
+def encode(directions, *, unit_norm=False):
+    """Use one signed byte per coefficient. Store scales for non-Euclidean bases."""
+    if directions.shape != (_RANK, _WIDTH) or not np.isfinite(directions).all():
+        raise ValueError("Invalid speaker directions")
+    # Resolve arbitrary signs and use each vector's full int8 range.
+    columns = np.argmax(np.abs(directions), axis=1)
+    peaks = directions[np.arange(_RANK), columns]
+    scales = (np.abs(peaks) / 127).astype("<f4")
+    if not np.all(np.isfinite(scales) & (scales > 0)):
+        raise ValueError("Invalid speaker basis scales")
+    prefix = b"" if unit_norm else _SCALED + scales.tobytes()
+    return prefix + np.rint(127 * directions / peaks[:, None]).astype("i1").tobytes()
 
 
 def unpack(data, path):
     """Write Kaldi's basis-fMLLR text format alongside its matching graph."""
-    if len(data) != _RANK * _WIDTH:
+    scales = None
+    size = _RANK * _WIDTH
+    if len(data) == len(_SCALED) + 4 * _RANK + size and data.startswith(_SCALED):
+        scales = np.frombuffer(data, "<f4", _RANK, len(_SCALED))
+        if not np.all(np.isfinite(scales) & (scales > 0)):
+            raise ValueError("Invalid speaker basis scales")
+        data = data[-size:]
+    elif len(data) != size:
         raise ValueError("Wrong speaker basis size")
     directions = np.frombuffer(data, "i1").astype(float).reshape(_RANK, _WIDTH)
     if np.any(directions.max(axis=1) != 127) or directions.min() < -127:
         raise ValueError("Invalid speaker basis quantization")
-    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    if scales is None:
+        directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    else:
+        directions *= scales[:, None]
     with path.open("w", encoding="ascii") as f:
         print("<BASISFMLLRPARAM> <NUMBASIS>", _RANK, "<BASIS>", file=f)
         for matrix in directions.reshape(_RANK, _DIM, _DIM + 1):

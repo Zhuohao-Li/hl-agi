@@ -48,6 +48,26 @@ def test_unpack_renormalizes_without_storing_scales(tmp_path):
             adapt.unpack(invalid, file)
 
 
+def test_preserve_independent_affine_scales(tmp_path):
+    directions = np.zeros((80, 1640))
+    directions[:, :2] = np.arange(1, 81)[:, None] * np.array([-0.01, 0.005])
+    data = adapt.encode(directions)
+    assert len(data) == 131_200 + 4 + 80 * 4
+    assert data == adapt.encode(-directions)
+    file = tmp_path / "basis.mat"
+    adapt.unpack(data, file)
+    rows = [np.fromstring(s.split("]")[0], sep=" ") for s in file.read_text().split("[")[1:]]
+    np.testing.assert_allclose(rows, -directions, atol=0.8 / 254 + 1e-6)
+    with pytest.raises(ValueError, match="size"):
+        adapt.unpack(b"XXXX" + data[4:], file)
+    for scale in (0.0, -1.0, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="scales"):
+            adapt.unpack(data[:4] + struct.pack("<f", scale) + data[8:], file)
+    for invalid in (directions[1:], directions * np.nan, np.zeros_like(directions)):
+        with pytest.raises(ValueError):
+            adapt.encode(invalid)
+
+
 def test_reject_incomplete_or_degenerate_training(tmp_path):
     (tmp_path / "num_jobs").write_text("1\n")
     identity = np.eye(40, 41)
