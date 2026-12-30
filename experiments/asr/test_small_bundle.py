@@ -187,3 +187,30 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
     monkeypatch.setattr(small_adapt, "unpack", lambda *args: events.append("basis"))
     small_run.prepare(app, workspace, ["en"], tmp_path)
     assert events == ["sat", "grammar", "lm", "extend", "compile", "basis"]
+
+
+def test_mmi_replaces_only_the_english_speaker_model(tmp_path, monkeypatch):
+    from experiments.asr import small_en, small_graph, small_mmi, small_zh
+
+    def skip(*args, **kwargs):
+        pass
+
+    def packed(work, sat):
+        assert work == tmp_path / "mmi"
+        assert sat == small_bundle.BASE / small_run.ROOTS["en"] / "exp/sat"
+        return b"updated"
+
+    monkeypatch.setattr(
+        small_bundle.small_recipes, "pack", lambda src, dest: dest.mkdir(parents=True)
+    )
+    monkeypatch.setattr(small_bundle.small_acoustic, "pack", lambda sat: b"original")
+    monkeypatch.setattr(small_bundle, "_pack_speaker", skip)
+    for module in (small_en, small_zh, small_graph):
+        monkeypatch.setattr(module, "pack", skip)
+    monkeypatch.setattr(small_mmi, "packed", packed)
+    app = tmp_path / "mmi.pyz"
+    small_bundle.build(app, 100, mmi=tmp_path / "mmi")
+    with ZipFile(app) as z:
+        assert z.read("acoustic/en.sat") == b"updated"
+        assert z.read("acoustic/zh.sat") == z.read("acoustic/tree.sat") == b"original"
+        assert all("mmi" not in path for path in z.namelist())

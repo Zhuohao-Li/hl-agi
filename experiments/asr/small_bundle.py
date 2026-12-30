@@ -51,7 +51,7 @@ def _pack_speaker(assets, name):
     (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
 
 
-def build(output, english_bytes, *, adapted=True, lexicon=None):
+def build(output, english_bytes, *, adapted=True, lexicon=None, mmi=None):
     from . import small_en, small_graph, small_lex, small_zh
 
     if output.suffix != ".pyz" or output.is_symlink():
@@ -62,7 +62,13 @@ def build(output, english_bytes, *, adapted=True, lexicon=None):
         small_recipes.pack(BASE / "source", assets / "recipes")
         (assets / "acoustic").mkdir()
         for name, folder in small_run.ROOTS.items():
-            data = small_acoustic.pack(BASE / folder / "exp/sat")
+            sat = BASE / folder / "exp/sat"
+            if name == "en" and mmi is not None:
+                from . import small_mmi
+
+                data = small_mmi.packed(mmi, sat)
+            else:
+                data = small_acoustic.pack(sat)
             (assets / "acoustic" / f"{name}.sat").write_bytes(data)
             if adapted:
                 _pack_speaker(assets, name)
@@ -92,6 +98,13 @@ if __name__ == "__main__":
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
     parser.add_argument("--no-basis", action="store_true", help="Omit short-clip speaker bases")
     parser.add_argument("--lexicon", type=Path, help="Extend English with OpenSLR 11 pronunciations")
+    parser.add_argument("--mmi", type=Path, help="Use a verified small_mmi English export")
     args = parser.parse_args()
-    sizes = build(args.output, args.english_bytes, adapted=not args.no_basis, lexicon=args.lexicon)
+    sizes = build(
+        args.output,
+        args.english_bytes,
+        adapted=not args.no_basis,
+        lexicon=args.lexicon,
+        mmi=args.mmi,
+    )
     print(dict(sizes), sizes.total(), "bytes")
