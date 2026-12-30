@@ -72,7 +72,7 @@ def test_isolated_info_and_bad_wav_without_original_repo(tmp_path):
     assert result.returncode and "WAV" in result.stderr and "ModuleNotFound" not in result.stderr
 
 
-def test_build_both_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capsys):
+def test_build_both_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd):
     from experiments.asr import small_en, small_zh
 
     app = tmp_path / "small.pyz"
@@ -104,13 +104,21 @@ def test_build_both_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capsys):
 
     def wav(lang, file, *, base, lm, system):
         assert (lang, base, lm, system) == ("zh", workspace / "kaldi", "blend", "context")
+        os.write(1, b"Kaldi diagnostic\n")
         return file.stem
 
     monkeypatch.setattr(kaldi_listen, "transcribe", wav)
     small_run.listen(app, workspace, "zh", [Path("one.wav"), Path("two.wav")])
-    assert capsys.readouterr().out == "one\ntwo\n"
+    assert capfd.readouterr().out == "one\ntwo\n"
     with pytest.raises(ValueError, match="Wrong package"):
         small_run.listen(app, workspace, "en", [])
     app.write_bytes(b"different")
     with pytest.raises(ValueError, match="Wrong package"):
         small_run.listen(app, workspace, "zh", [])
+
+
+def test_failing_recipe_replays_diagnostics(capfd):
+    with pytest.raises(ValueError, match="failed"), kaldi_listen.diagnostics():
+        os.write(2, b"missing graph input\n")
+        raise ValueError("failed")
+    assert "missing graph input" in capfd.readouterr().err

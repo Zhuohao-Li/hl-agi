@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import wave
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
@@ -229,6 +230,26 @@ def transcribe(
         return ("" if lang == "zh" else " ").join(rows[_UTT])
 
 
+@contextmanager
+def diagnostics():
+    """Hide inherited Kaldi output in a single-process CLI, replaying logs on failure."""
+    with TemporaryFile() as log:
+        stdout, stderr = os.dup(1), os.dup(2)
+        try:
+            try:
+                os.dup2(log.fileno(), 1)
+                os.dup2(log.fileno(), 2)
+                yield
+            finally:
+                for original, fd in ((stdout, 1), (stderr, 2)):
+                    os.dup2(original, fd)
+                    os.close(original)
+        except Exception:
+            log.seek(0)
+            sys.stderr.write(log.read().decode(errors="replace"))
+            raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lang", choices=("zh", "en"))
@@ -247,22 +268,11 @@ def main():
     parser.add_argument("--mbr", action="store_true", help="Minimum Bayes risk decoding")
     parser.add_argument("--temperature", type=float, default=1, help="MBR posterior temperature")
     args = parser.parse_args()
-    # Only the CLI redirects inherited descriptors. Keep recipe diagnostics on failure.
-    with TemporaryFile() as log:
-        stdout, stderr = os.dup(1), os.dup(2)
-        try:
-            try:
-                os.dup2(log.fileno(), 1)
-                os.dup2(log.fileno(), 2)
-                text = transcribe(**vars(args))
-            finally:
-                for original, fd in ((stdout, 1), (stderr, 2)):
-                    os.dup2(original, fd)
-                    os.close(original)
-        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
-            log.seek(0)
-            sys.stderr.write(log.read().decode(errors="replace"))
-            parser.error(str(exc))
+    try:
+        with diagnostics():
+            text = transcribe(**vars(args))
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
     print(text)
 
 

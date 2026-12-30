@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import subprocess
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -83,7 +84,9 @@ def listen(app, work, lang, wavs):
         raise ValueError("Wrong package or language in this workspace")
     lm, system = ("single", "deep") if lang == "en" else ("blend", "context")
     for wav in wavs:
-        print(kaldi_listen.transcribe(lang, wav, base=work / "kaldi", system=system, lm=lm))
+        with kaldi_listen.diagnostics():
+            text = kaldi_listen.transcribe(lang, wav, base=work / "kaldi", system=system, lm=lm)
+        print(text, flush=True)
 
 
 def main():
@@ -107,17 +110,30 @@ def main():
         for name, size in counts.items():
             print(name, size)
         print("total", counts.total())
-    elif args.command == "prepare":
+        return
+    try:
+        _dispatch(app, args)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        p.error(str(exc))
+
+
+def _dispatch(app, args):
+    from .kaldi_listen import _validate, diagnostics
+
+    def expand(work, langs):
+        print("Building local search graphs. This can take several minutes.", file=sys.stderr)
+        with diagnostics():
+            prepare(app, work, langs, args.bin.resolve(), args.jobs)
+
+    if args.command == "prepare":
         langs = [args.lang] if args.lang else list(LANGUAGES)
-        prepare(app, args.work.absolute(), langs, args.bin.resolve(), args.jobs)
+        expand(args.work.absolute(), langs)
     elif args.work:
         listen(app, args.work.absolute(), args.lang, args.wav)
     else:
-        from .kaldi_listen import _validate
-
         for wav in args.wav:
             _validate(wav)
         with TemporaryDirectory() as tmp:
             work = Path(tmp) / "runtime"
-            prepare(app, work, [args.lang], args.bin.resolve(), args.jobs)
+            expand(work, [args.lang])
             listen(app, work, args.lang, args.wav)
