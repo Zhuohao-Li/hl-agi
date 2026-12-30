@@ -1,0 +1,123 @@
+"""Use the bilingual small model. Graphs are generated scratch space, not shipped files."""
+
+import argparse
+import hashlib
+import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+LIMIT = 100_000_000
+ROOTS = {"en": "variants/en/deep/expand", "zh": "context/zh", "tree": "tree/zh"}
+LANGUAGES = {"en": ("en",), "zh": ("zh", "tree")}
+
+
+def sizes(app):
+    """Count actual bytes, including source, recipes and the ZIP directory."""
+    counts = Counter()
+    with ZipFile(app) as archive:
+        for info in archive.infolist():
+            group = info.filename.split("/")[0]
+            if group in ("experiments", "__main__.py"):
+                group = "python"
+            counts[group] += info.file_size
+            if info.compress_type:
+                raise ValueError("Expected stored entries, without an outer compression layer")
+    size = app.stat().st_size
+    if size >= LIMIT:
+        raise ValueError(f"Package uses {size} bytes, must be below {LIMIT}")
+    counts["container"] = size - counts.total()
+    return counts
+
+
+def _key(app):
+    with app.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _graph(name, work, seeds, bin_dir):
+    from . import kaldi_setup, small_acoustic, small_graph
+
+    root = work / "kaldi" / ROOTS[name]
+    lang = "en" if name == "en" else "zh"
+    kaldi_setup.configure(root, lang, work / "recipes", bin_dir)
+    small_acoustic.unpack((seeds / "acoustic" / f"{name}.sat").read_bytes(), root / "exp/sat")
+    small_graph.unpack(seeds / f"{lang}_graph", root, bin_dir)
+
+
+def prepare(app, work, langs, bin_dir, jobs=1):
+    """Expand only requested languages. A failed build cannot serve as a ready cache."""
+    from . import small_en, small_zh
+
+    names = [name for lang in langs for name in LANGUAGES[lang]]
+    work.mkdir(parents=True)
+    with TemporaryDirectory(dir=work) as tmp:
+        seeds = Path(tmp)
+        with ZipFile(app) as archive:
+            for item in archive.namelist():
+                if item.startswith("recipes/"):
+                    path = Path(archive.extract(item, work))
+                    if "/wsj/s5/" in item:
+                        path.chmod(0o755)
+                elif item in {f"acoustic/{n}.sat" for n in names} or item.startswith(
+                    tuple(f"{lang}_" for lang in langs)
+                ):
+                    archive.extract(item, tmp)
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            tasks = [pool.submit(_graph, n, work, seeds, bin_dir) for n in names]
+            for task in tasks:
+                task.result()
+        for lang in langs:
+            codec = small_en if lang == "en" else small_zh
+            codec.unpack(seeds / f"{lang}_lm", work / "kaldi" / ROOTS[lang], bin_dir)
+    (work / ".ready").write_text(" ".join([_key(app), *langs]) + "\n")
+
+
+def listen(app, work, lang, wavs):
+    from . import kaldi_listen
+
+    key, *langs = (work / ".ready").read_text().split()
+    if lang not in langs or key != _key(app):
+        raise ValueError("Wrong package or language in this workspace")
+    lm, system = ("single", "deep") if lang == "en" else ("blend", "context")
+    for wav in wavs:
+        print(kaldi_listen.transcribe(lang, wav, base=work / "kaldi", system=system, lm=lm))
+
+
+def main():
+    app = Path(sys.argv[0]).resolve()
+    p = argparse.ArgumentParser(description=__doc__)
+    commands = p.add_subparsers(dest="command", required=True)
+    commands.add_parser("info", help="Show the complete byte budget")
+    setup = commands.add_parser("prepare", help="Keep expanded graphs for repeated use")
+    setup.add_argument("work", type=Path, help="New directory")
+    setup.add_argument("--lang", choices=LANGUAGES, help="Default: both")
+    decode = commands.add_parser("listen", help="Transcribe mono 16 kHz PCM16 WAVs")
+    decode.add_argument("lang", choices=LANGUAGES)
+    decode.add_argument("wav", type=Path, nargs="+")
+    decode.add_argument("--work", type=Path, help="Reuse a prepared workspace")
+    for cmd in (setup, decode):
+        cmd.add_argument("--bin", type=Path, default=Path(".cache/kaldi/env/bin"))
+        cmd.add_argument("--jobs", type=int, choices=(1, 2, 3), default=1, help="Graph builds")
+    args = p.parse_args()
+    counts = sizes(app)
+    if args.command == "info":
+        for name, size in counts.items():
+            print(name, size)
+        print("total", counts.total())
+    elif args.command == "prepare":
+        langs = [args.lang] if args.lang else list(LANGUAGES)
+        prepare(app, args.work.absolute(), langs, args.bin.resolve(), args.jobs)
+    elif args.work:
+        listen(app, args.work.absolute(), args.lang, args.wav)
+    else:
+        from .kaldi_listen import _validate
+
+        for wav in args.wav:
+            _validate(wav)
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp) / "runtime"
+            prepare(app, work, [args.lang], args.bin.resolve(), args.jobs)
+            listen(app, work, args.lang, args.wav)
