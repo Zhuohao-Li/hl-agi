@@ -12,6 +12,8 @@ from io import BytesIO
 
 import numpy as np
 
+from . import small_sat_storage
+
 _MAGIC = b"HLR1"
 _SUFFIX = "zh_lm/suffix.kn"
 _SAT = {"acoustic/en.sat", "acoustic/zh.sat", "acoustic/tree.sat"}
@@ -125,7 +127,7 @@ def store(name, data, *, bos=None):
         raw = zlib.decompress(data)
         if not raw.startswith(b"SAT1"):
             return data
-        payload = raw
+        payload = small_sat_storage.transform(raw) if b"<DIMENSION> " in raw else raw
     elif name == _SUFFIX and data.startswith(b"KN4\x01"):
         raw = zlib.decompress(data[36:])
         # The packaged Kaldi vocabulary appends <s> and </s> after the lexicon.
@@ -149,6 +151,8 @@ def restore(name, data):
         payload = lzma.decompress(data[len(_MAGIC) :])
     except lzma.LZMAError as exc:
         raise ValueError("Corrupt ASR storage stream") from exc
+    if name in _SAT and payload.startswith(small_sat_storage.MAGIC):
+        return zlib.compress(small_sat_storage.transform(payload, inverse=True))
     if name in _SAT and payload.startswith(b"SAT1"):
         return zlib.compress(payload)
     if name == _SUFFIX and payload.startswith(b"KN4\x01") and len(payload) > 38:

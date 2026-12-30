@@ -20,6 +20,7 @@ MODULES = (
     "small_graph_zh",
     "small_lex",
     "small_run",
+    "small_sat_storage",
     "small_storage",
     "small_zh",
 )
