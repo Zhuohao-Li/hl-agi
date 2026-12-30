@@ -22,7 +22,20 @@ gzip -dc "$@" |
 """
 
 
-def decode(root, model, lm, split, *, sat=False, nj=1, lmwt=12, wip=0, reuse=False, mmi=False):
+def decode(
+    root,
+    model,
+    lm,
+    split,
+    *,
+    sat=False,
+    nj=1,
+    lmwt=12,
+    wip=0,
+    reuse=False,
+    mmi=False,
+    min_count=None,
+):
     """Return the path to hyp.txt. With reuse, only the lattices and path.sh are needed."""
     root = Path(root)
     # The recipe expands these identifiers inside shell commands submitted to run.pl.
@@ -32,10 +45,22 @@ def decode(root, model, lm, split, *, sat=False, nj=1, lmwt=12, wip=0, reuse=Fal
         raise ValueError("Expected positive nj and lmwt and a finite word insertion penalty")
     if mmi and (not sat or reuse):
         raise ValueError("A new SAT decode is required to apply the MMI model")
+    if min_count is not None and (type(min_count) is not int or min_count <= 0 or not sat or reuse):
+        raise ValueError("A positive integer frame count requires a new SAT decode")
     base = Path("exp") / model
     out = base / f"decode_{lm}_{split}"
     if not reuse:
         script = "steps/decode_fmllr.sh" if sat else "steps/decode.sh"
+        command = [script]
+        if min_count is not None:
+            # Kaldi's recipe exposes the transform type but not the frame threshold.
+            # Pass an in-memory copy to bash so concurrent jobs keep their own defaults.
+            source = (root / script).read_text()
+            marker = "--fmllr-update-type=$fmllr_update_type"
+            if source.count(marker) != 2:
+                raise ValueError("Expected both fMLLR estimation passes")
+            source = source.replace(marker, f"{marker} --fmllr-min-count={min_count}")
+            command = ["bash", "-c", source, script]
         options = ["--skip-scoring", "true", "--cmd", "run.pl", "--nj", str(nj)]
         options += ["--beam", "13", "--lattice-beam", "7"]
         if mmi:
@@ -47,7 +72,7 @@ def decode(root, model, lm, split, *, sat=False, nj=1, lmwt=12, wip=0, reuse=Fal
                 "-c",
                 'source ./path.sh >&2 && exec "$@"',
                 "decode",
-                script,
+                *command,
                 *options,
                 base / f"graph_{lm}",
                 Path("data") / split,
@@ -89,6 +114,7 @@ def main():
     )
     parser.add_argument("--wip", type=float, default=0, help="Word insertion penalty (default 0)")
     parser.add_argument("--reuse", action="store_true", help="Reweight existing lattices only")
+    parser.add_argument("--min-count", type=int, help="Minimum speech frame weight for fMLLR")
     print(decode(**vars(parser.parse_args())))
 
 

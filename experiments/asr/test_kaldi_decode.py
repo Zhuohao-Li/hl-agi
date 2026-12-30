@@ -70,6 +70,24 @@ def test_reject_unsafe_recipe_paths(tmp_path):
         decode(tmp_path, "../model", "tg", "dev")
 
 
+def test_two_stage_speaker_threshold_is_local(recipe):
+    root, _ = recipe
+    script = root / "steps/decode_fmllr.sh"
+    script.parent.mkdir()
+    line = "echo --fmllr-update-type=$fmllr_update_type >> options\n"
+    script.write_text(line)
+    args = root, "tri1", "tg", "dev"
+    with pytest.raises(ValueError, match="both"):
+        decode(*args, sat=True, min_count=400)
+    script.write_text(line * 2)
+    decode(*args, sat=True, nj=2, min_count=400)
+    assert (root / "options").read_text().count("--fmllr-min-count=400") == 2
+    assert script.read_text() == line * 2
+    for options in ({"min_count": 0}, {"min_count": "400"}, {"min_count": 400, "reuse": True}):
+        with pytest.raises(ValueError, match="frame count"):
+            decode(*args, sat=True, **options)
+
+
 def test_mmi_only_replaces_final_acoustics(recipe):
     root, _ = recipe
     script = root / "steps/decode_fmllr.sh"
