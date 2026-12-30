@@ -39,6 +39,19 @@
 
 固定这条规则后，从 dev-clean 排除上述两组和早期 `dev` 工作区用过的录音，按每位读者的原始录音 ID 计算 `SHA256("arbiter/" + id)`，各取散列值最小的六条。[另 240 句](short-words-en.csv)共 5,407 词。原方案错 503 词，新规则错 504 词。39 句输出有变化，14 句改善，13 句退步。按 40 人重抽样的降幅区间为 −0.28 到 0.20 个百分点。没有观察到稳定收益，交付包省去这次重排。
 
+## 普通话开发集
+
+从 149.78 小时主模型出发，保留原有音高特征和声调区分，辅助模型保持不变。119,400 条训练录音有 2 条在原始 SAT 对齐时失败，先按编号、帧长和文本清单核实并排除。其余 119,398 条中有 1 条 `S0080-035416` 在竞争路径搜索时失败。四轮各使用 119,397 条录音、53,681,786 帧。搜索参数为 beam 7、lattice beam 3、最多 950 个活跃状态、boost 0.05。压缩后主模型为 14,164,983 字节，增加 295,226 字节。
+
+| 模型 | 120 句逐句错字 / 1,735 | 120 句同人三句错字 / 1,735 | [另 36 句](mmi-validation-zh.csv)逐句错字 / 553 |
+| --- | ---: | ---: | ---: |
+| [原声学模型](adapted-confirm-zh.csv) | 195 | 198 | 47 |
+| [只加一次短句适配](refine-zh.csv) | 190 | 198 | 40 |
+| [只更新声学模型](mmi4-confirm-zh.csv) | 174 | 181 | 38 |
+| [更新模型并加一次短句适配](mmi4-refined-confirm-zh.csv) | 166 | 181 | 36 |
+
+两组录音均来自 AISHELL-1 dev。两次改动叠加后，120 句逐句条件下比原声学模型少错 29 字，17 人改善、19 人持平、4 人退步。两次批量结果各复用一份，因为额外适配只影响逐句模式。普通话逐句使用主、辅两路 2∶1 融合，批量只用主路，批量还可以利用同一个人后续的录音。
+
 ## 复跑
 
 需要保留[扩词版的训练工作区和发音词典](ADAPTED.md#构建和听写)，包括原始对齐、训练特征和说话人变换。以下命令从新的工作区开始。部署后的缓存无法代替训练工作区。
@@ -51,11 +64,16 @@ P="$D/hl-asr.pyz"
 W="$D/cache"
 .venv/bin/python -m experiments.asr.small_mmi "$D/en" --lang en --updates 4
 .venv/bin/python -m experiments.asr.small_mmi_audit "$D/en" --updates 4
-.venv/bin/python -m experiments.asr.small_bundle "$P" --lexicon "$L" --mmi "$D/en"
+.venv/bin/python -m experiments.asr.small_mmi "$D/zh" --lang zh --updates 4
+.venv/bin/python -m experiments.asr.small_mmi_audit "$D/zh" --updates 4
+.venv/bin/python -m experiments.asr.small_bundle "$P" --lexicon "$L" \
+  --mmi "$D/en" --mmi-zh "$D/zh" --refine-zh
 .venv/bin/python -I "$P" info
 .venv/bin/python -I "$P" prepare "$W"
 .venv/bin/python -m experiments.asr.small_eval en --base "$W/kaldi" \
   --split validation --nj 3 --output "$D/validation-en.csv"
+.venv/bin/python -m experiments.asr.small_eval zh --base "$W/kaldi" \
+  --split validation --nj 3 --blend --output "$D/validation-zh.csv"
 ```
 
 八轮和十二轮对照使用不同的 `D`，训练和审计均传入对应的 `--updates 8` 或 `--updates 12`。在本机续跑时，先复制并校验已有轮次的输入和日志，再继续四轮。这样三组共享同一份训练候选。确认集和完整测试集沿用[同一套复测命令](ADAPTED.md#复测方法)，将输出目录换成当前的 `D`。

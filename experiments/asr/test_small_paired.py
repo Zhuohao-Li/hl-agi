@@ -43,6 +43,8 @@ def test_pair_by_speaker_partition_and_check_protocol(tmp_path):
         ("mmi4", "en", 2564, 313, 232, 217),
         ("mmi8", "en", 2564, 313, 244, 224),
         ("mmi12", "en", 2564, 313, 277, 264),
+        ("mmi4", "zh", 1735, 227, 174, 181),
+        ("mmi4-refined", "zh", 1735, 227, 166, 181),
     ],
 )
 def test_development_replay(variant, lang, n, previous, isolated, offline):
@@ -179,3 +181,18 @@ def test_mmi_updates_on_second_development_sample():
     assert {r["id"]: r["reference"] for r in rows} == refs
     for trial, errors in (("mmi4", 50), ("mmi8", 59), ("mmi12", 64)):
         assert impact(rows, "en", "original", trial)[:3] == (697, 56, errors)
+
+
+def test_mandarin_refinement_with_mmi_only_changes_isolated_results():
+    directory = Path(__file__).parent
+    with (directory / "mmi-validation-zh.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 36
+    assert impact(rows, "zh", "original", "mmi4")[:3] == (553, 47, 38)
+    assert impact(rows, "zh", "refined", "mmi4_refined")[:3] == (553, 40, 36)
+    with (directory / "mmi4-confirm-zh.csv").open() as stream:
+        before = list(csv.DictReader(stream))
+    with (directory / "mmi4-refined-confirm-zh.csv").open() as stream:
+        for a, b in zip(before, csv.DictReader(stream), strict=True):
+            for key in ("id", "reference", "offline", "offline_length"):
+                assert a[key] == b[key]
