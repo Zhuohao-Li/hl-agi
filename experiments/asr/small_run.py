@@ -75,7 +75,7 @@ def _graph(name, work, seeds, bin_dir):
 
 def prepare(app, work, langs, bin_dir, jobs=1):
     """Expand only requested languages. A failed build cannot serve as a ready cache."""
-    from . import small_en, small_graph_storage, small_lex, small_storage, small_zh
+    from . import small_assets, small_en, small_graph_storage, small_lex, small_storage, small_zh
 
     names = [name for lang in langs for name in LANGUAGES[lang]]
     work.mkdir(parents=True)
@@ -116,7 +116,9 @@ def prepare(app, work, langs, bin_dir, jobs=1):
             codec = small_en if lang == "en" else small_zh
             codec.unpack(seeds / f"{lang}_lm", work / "kaldi" / ROOTS[lang], bin_dir)
     flags = ["single-zh"] if single else []
-    (work / ".ready").write_text(" ".join([key, *langs, *flags]) + "\n")
+    metadata = [key, *langs, *flags]
+    fingerprint, _ = small_assets.inspect(work, metadata)
+    (work / ".ready").write_text(" ".join([*metadata, fingerprint]) + "\n")
 
 
 def listen(app, work, lang, wavs, *, same_speaker=False):
@@ -146,6 +148,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     commands = p.add_subparsers(dest="command", required=True)
     commands.add_parser("info", help="Show the complete byte budget")
+    verify = commands.add_parser("verify", help="Check the expanded decoder and report cache bytes")
+    verify.add_argument("work", type=Path, help="Prepared directory")
     setup = commands.add_parser("prepare", help="Keep expanded graphs for repeated use")
     setup.add_argument("work", type=Path, help="New directory")
     setup.add_argument("--lang", choices=LANGUAGES, help="Default: both")
@@ -175,6 +179,18 @@ def main():
 
 
 def _dispatch(app, args):
+    if args.command == "verify":
+        from . import small_assets
+
+        key = _key(app)
+        digest, sizes = small_assets.verify(args.work, key)
+        print("package_sha256", key)
+        print("cache_sha256", digest)
+        for group, count in sorted(sizes.items()):
+            print(group, count)
+        print("cache_bytes", sizes.total())
+        return
+
     from .kaldi_listen import _validate, diagnostics
 
     def expand(work, langs):

@@ -124,7 +124,8 @@ def test_atomic_rebuild_cannot_relabel_prepared_assets(tmp_path, monkeypatch):
     monkeypatch.setattr(small_run, "_graph", replace_while_building)
     monkeypatch.setattr(small_en, "unpack", lambda *_: None)
     small_run.prepare(app, work, ["en"], tmp_path)
-    assert (work / ".ready").read_text().split() == [original, "en"]
+    key, lang, fingerprint = (work / ".ready").read_text().split()
+    assert [key, lang] == [original, "en"] and fingerprint.startswith("assets=")
     with pytest.raises(ValueError, match="Wrong package"):
         small_run.listen(app, work, "en", [])
 

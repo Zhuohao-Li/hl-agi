@@ -16,6 +16,7 @@ MODULES = (
     "kaldi_tiny",
     "small_acoustic",
     "small_adapt",
+    "small_assets",
     "small_centroids",
     "small_compact_context",
     "small_context",

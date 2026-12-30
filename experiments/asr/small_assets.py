@@ -1,0 +1,54 @@
+"""Fingerprint a prepared decoder and measure its expanded disk footprint."""
+
+import hashlib
+import json
+from collections import Counter
+from pathlib import Path
+
+
+def inspect(work, flags):
+    """Count each regular file once. Bind internal links to their relative target."""
+    work = Path(work).resolve()
+    records = []
+    sizes = Counter()
+    seen = {}
+    for folder in ("asr", "kaldi", "recipes"):
+        root = work / folder
+        if root.is_symlink():
+            raise ValueError(f"Linked decoder directory: {folder}")
+        for file in sorted(root.rglob("*")):
+            name = file.relative_to(work).as_posix()
+            if file.is_symlink():
+                target = file.resolve(strict=True)
+                if not target.is_relative_to(work):
+                    raise ValueError(f"External decoder link: {name}")
+                records.append([name, "link", target.relative_to(work).as_posix()])
+            elif file.is_file() and file.name != ".DS_Store":
+                stat = file.stat()
+                identity = stat.st_dev, stat.st_ino
+                if identity not in seen:
+                    with file.open("rb") as f:
+                        seen[identity] = hashlib.file_digest(f, "sha256").hexdigest()
+                    group = {
+                        "HCLG.fst": "search",
+                        "G.carpa": "rescoring",
+                        "final.mdl": "acoustic",
+                        "final.alimdl": "acoustic",
+                    }.get(file.name, "other")
+                    sizes[group] += stat.st_size
+                records.append([name, stat.st_size, seen[identity]])
+    digest = hashlib.sha256(json.dumps([flags, records], separators=(",", ":")).encode())
+    return "assets=" + digest.hexdigest(), sizes
+
+
+def verify(work, key):
+    """Verify the entire cache on demand, outside the single-WAV latency path."""
+    marker = Path(work) / ".ready"
+    parts = marker.read_text().split()
+    if len(parts) < 3 or parts[0] != key or not parts[-1].startswith("assets="):
+        raise ValueError("Wrong package or missing decoder fingerprint")
+    actual, sizes = inspect(work, parts[:-1])
+    if actual != parts[-1]:
+        raise ValueError("Prepared decoder files have changed")
+    sizes["other"] += marker.stat().st_size
+    return actual.removeprefix("assets="), sizes
