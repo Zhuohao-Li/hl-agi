@@ -314,7 +314,10 @@ def rerank(root, split, baseline, *, fast=True):
     if table.is_file():
         from .kaldi_syntax import Syntax
 
-        grammar = Syntax(table.read_bytes(), wordfile, lm)
+        topic = table.with_name("topic.bin")
+        grammar = Syntax(
+            table.read_bytes(), wordfile, lm, topic=topic.read_bytes() if topic.is_file() else None
+        )
 
     def decode(inputs, weights):
         if grammar is None:

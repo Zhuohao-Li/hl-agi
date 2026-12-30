@@ -71,7 +71,7 @@ def _pack_speaker(assets, name, *, clean460=False):
     (assets / "acoustic" / f"{name}.basis").write_bytes(small_adapt.pack(source))
 
 
-def _pack_syntax(graph, labels, *, clean460=False):
+def _pack_syntax(graph, labels, *, clean460=False, topic=None):
     """Use exactly the vocabulary that small_lex restores on a fresh host."""
     from . import english_text, kaldi_full, kaldi_syntax_fit, small_lex
 
@@ -86,6 +86,10 @@ def _pack_syntax(graph, labels, *, clean460=False):
         wordfile = Path(tmp) / "words.txt"
         wordfile.write_text("".join(f"{w} {i}\n" for w, i in words.items()))
         table = kaldi_syntax_fit.build(kaldi_full.FOURGRAM, wordfile, texts, temp_dir=tmp)
+        if topic is not None:
+            from . import kaldi_topic_fit
+
+            (graph / "topic.bin").write_bytes(kaldi_topic_fit.build(topic, wordfile, temp_dir=tmp))
     (graph / "syntax.bin").write_bytes(table)
 
 
@@ -105,6 +109,7 @@ def build(
     calibration=None,
     english_syntax=False,
     clean460=False,
+    english_topic=None,
 ):
     from . import small_en, small_graph, small_lex, small_zh
 
@@ -112,6 +117,8 @@ def build(
         raise ValueError("--refine-zh requires speaker bases")
     if word_pairs and lexicon is None:
         raise ValueError("--word-pairs requires --lexicon")
+    if english_topic is not None and not english_syntax:
+        raise ValueError("--english-topic requires --english-syntax")
     if english_syntax and calibration is None:
         raise ValueError("--english-syntax requires --calibrate-en")
     if calibration is not None and (
@@ -179,6 +186,7 @@ def build(
                             assets / "en_graph",
                             root / "data/lang_books/words.txt",
                             clean460=clean460,
+                            topic=english_topic,
                         )
                     if word_pairs:
                         small_lex.pack_pairs(
@@ -202,6 +210,11 @@ if __name__ == "__main__":
         "--clean460", action="store_true", help="Use clean-460 English SAT and its speaker basis"
     )
     parser.add_argument("--english-bytes", type=int, default=46_600_000)
+    parser.add_argument(
+        "--english-topic",
+        type=Path,
+        help="Use same-sentence associations from librispeech-lm-norm.txt.gz",
+    )
     parser.add_argument(
         "--calibrate-en", choices=("single", "fast"), help="Reweight complete English word lattices"
     )
@@ -250,6 +263,7 @@ if __name__ == "__main__":
         english_step=args.english_step,
         calibration=args.calibrate_en,
         english_syntax=args.english_syntax,
+        english_topic=args.english_topic,
         clean460=args.clean460,
     )
     print(dict(sizes), sizes.total(), "bytes")

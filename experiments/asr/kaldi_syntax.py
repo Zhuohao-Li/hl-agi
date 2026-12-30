@@ -68,7 +68,7 @@ def parse_bins(line, remap=None):
 class Syntax:
     """A quantized class grammar sharing kaldi_calibration._lm's four-gram."""
 
-    def __init__(self, payload, wordfile, lm):
+    def __init__(self, payload, wordfile, lm, *, topic=None):
         magic, digest, n, k, self.bos, self.eos = HEADER.unpack_from(payload)
         if (
             magic != MAGIC
@@ -87,6 +87,24 @@ class Syntax:
         bos, eos, self.context = lm
         if (bos, eos) != (self.bos, self.eos):
             raise ValueError("Mismatched Kaldi four-gram")
+        self.vectors = None
+        if topic is not None:
+            if not topic.startswith(b"LSA1" + digest):
+                raise ValueError("Mismatched topic vocabulary")
+            data = lzma.decompress(topic[36:])
+            if len(data) != n * 16:
+                raise ValueError("Invalid topic table")
+            self.vectors = np.frombuffer(data, "i1").reshape(n, 16)
+
+    def _topic(self, original, pos, word):
+        # Score distinct content words 2–12 positions away. Exclude the
+        # candidate itself so repetition cannot reinforce a spelling error.
+        around = set(original[max(0, pos - 12) : max(0, pos - 1)] + original[pos + 2 : pos + 13])
+        around.discard(word)
+        if not around:
+            return 0.0
+        context = self.vectors[list(around)].sum(axis=0, dtype=np.int32)
+        return float(context @ self.vectors[word]) / (64 * 64)
 
     def correction(self, seq):
         # Log gain from adding 1/e of the class prediction to the
@@ -121,7 +139,10 @@ class Syntax:
 
         def value(i, w):
             x = seq[:i] + (w,) + seq[i + 1 :]
-            return sum(adjust(x[max(0, j - 3) : j + 1]) for j in range(i, min(i + 4, len(x))))
+            score = sum(adjust(x[max(0, j - 3) : j + 1]) for j in range(i, min(i + 4, len(x))))
+            if self.vectors is not None:
+                score += self._topic(original, i - 1, w)
+            return score
 
         out = []
         for row in bins:

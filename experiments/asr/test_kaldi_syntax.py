@@ -1,5 +1,7 @@
 """Synthetic checks for posterior grammar reranking and independent utterances."""
 
+import hashlib
+import lzma
 import struct
 
 import numpy as np
@@ -41,6 +43,29 @@ def test_posterior_map_and_nonlexical_bins(toy):
     assert policy.apply([[(2, 0.99), (3, 0.01)]]) == [2]
     assert policy.apply(bins) == [3]
     assert policy.apply([[(0, 1.0)]]) == []
+
+
+def test_distant_word_evidence_is_unique_bounded_and_utterance_local(toy):
+    _, words, _ = toy
+    header = b"LSA1" + hashlib.sha256(words.read_bytes()).digest()
+    vectors = np.zeros((6, 16), "i1")
+    vectors[[1, 3], 0] = 64
+    vectors[2, 0] = -64
+    topic = header + lzma.compress(vectors.tobytes())
+    grammar = Syntax(*toy, topic=topic)
+    # Multiple distant copies count once, immediate neighbors and identical words never do.
+    assert grammar._topic((2, 1, 1, 1, 1, 3), 0, 3) == 1.0
+    assert grammar._topic((1, 1, 1, 3), 3, 2) == -1.0
+    assert grammar._topic((3, 1, 3), 0, 3) == 0.0
+    assert grammar._topic((3,) * 13 + (1,), 0, 3) == 0.0
+    assert grammar._topic((1,) + (3,) * 12, 12, 3) == 1.0
+    near = [[(1, 1.0)], [(2, 0.55), (3, 0.45)]]
+    assert grammar.apply(near) == [1, 2]
+    assert grammar.apply([[(1, 1.0)], *near]) == [1, 1, 3]
+    assert grammar.apply(near) == [1, 2]
+    for bad in (header + lzma.compress(b"short"), b"wrong vocabulary"):
+        with pytest.raises(ValueError, match="topic"):
+            Syntax(*toy, topic=bad)
 
 
 def test_reject_wrong_vocabulary(toy):
