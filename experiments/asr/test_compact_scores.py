@@ -41,6 +41,14 @@ def test_english_per_wav_control():
     _check(report["new"], (2230, 44501, 4061, 9.1256, 10.2222, 772))
 
 
+def test_mandarin_per_wav_control():
+    report = _report("v5", "zh", "perwav", 100_000_000)
+    assert report["package_bytes"] == 99_909_910
+    assert report["package_sha256"] == _report("v5", "en", "perwav", 100_000_000)["package_sha256"]
+    _check(report["all"], (7176, 104765, 11814, 11.2767, 11.3566, 2986))
+    _check(report["new"], (6786, 99050, 11140, 11.2468, 11.3323, 2828))
+
+
 def test_stronger_english_control_under_both_feature_protocols():
     batch = _report("curve100", "en", "official", 100_000_000)
     wav = _report("curve100", "en", "perwav", 100_000_000)
