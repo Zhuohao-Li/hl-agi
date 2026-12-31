@@ -145,6 +145,14 @@ def _reorder(data, bos, inverse=False):
 
 def store(name, data, *, bos=None):
     """Keep legacy or unfamiliar representations untouched."""
+    if name in _SAT and data[:4] in small_sat_storage.STRUCTURED:
+        try:
+            packed = small_sat_storage.TOPOLOGY + small_sat_storage.topology(data)
+            if len(packed) < len(data) and restore(name, packed) == data:
+                return packed
+        except ValueError:
+            pass
+        return data
     if name in _SAT and data.startswith(b"x"):
         raw = zlib.decompress(data)
         if not raw.startswith(b"SAT1"):
@@ -174,6 +182,8 @@ def store(name, data, *, bos=None):
 
 def restore(name, data):
     """Return the original seed before any graph or acoustic-model setup."""
+    if name in _SAT and data.startswith(small_sat_storage.TOPOLOGY):
+        return small_sat_storage.topology(data[4:], inverse=True)
     if name in _BASIS and _known_basis(data):
         return data
     if not data.startswith(_MAGIC) or (name != _SUFFIX and name not in _SAT and name not in _BASIS):

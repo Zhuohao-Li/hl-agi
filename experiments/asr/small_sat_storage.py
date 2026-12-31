@@ -5,6 +5,10 @@ feature mean counts as one prior observation. Encode signed residuals with
 interleaved signs and split off nearly uniform low bits before XZ compression.
 """
 
+import lzma
+import struct
+import zlib
+from decimal import Context, Decimal, localcontext
 from io import BytesIO
 
 import numpy as np
@@ -99,3 +103,121 @@ def transform(payload, *, inverse=False):
     if stream.read(1):
         raise ValueError("Trailing SAT parameters")
     return buf.getvalue()
+
+
+# GMC6/7 and PRD3 store their transition model and tree in an XZ header.
+# Only repackage this header, leaving all entropy-coded parameter bits alone.
+TOPOLOGY = b"KTP1"
+STRUCTURED = (b"GMC6", b"GMC7", b"PRD3")
+
+
+def _planes(data, width, inverse):
+    shape = (width, -1) if inverse else (-1, width)
+    return np.frombuffer(data, "u1").reshape(shape).T.tobytes()
+
+
+def _leaves(tree, inverse):
+    # Keep the repeated tree structure together. CE carries one int32 leaf.
+    marker = b"CE \x04"
+    if not inverse:
+        first, *parts = tree.split(marker)
+        leaves = b"".join(p[:4] for p in parts)
+        if len(leaves) != 4 * len(parts):
+            raise ValueError("Truncated decision tree")
+        rest = first + b"".join(marker + p[4:] for p in parts)
+        return sat._int(len(leaves)) + _planes(leaves, 4, False) + rest
+    src = BytesIO(tree)
+    leaves = _planes(sat._take(src, sat._size(src)), 4, True)
+    first, *parts = src.read().split(marker)
+    if len(leaves) != 4 * len(parts):
+        raise ValueError("Invalid leaf count")
+    return first + b"".join(marker + leaves[4 * i : 4 * i + 4] + p for i, p in enumerate(parts))
+
+
+def _transitions(header, inverse):
+    raw = bytearray(header)
+    key = b"<Triples> \x04"
+    start = raw.index(key) + len(key) + 4
+    end = start + 15 * struct.unpack_from("<I", raw, start - 4)[0]
+    if end > len(raw):
+        raise ValueError("Truncated transition triples")
+    raw[start:end] = _planes(raw[start:end], 15, inverse)
+    key = b"<LogProbs> FV \x04"
+    start = raw.index(key, end) + len(key) + 4
+    n = struct.unpack_from("<I", raw, start - 4)[0]
+    # Transition ID zero is unused. For each subsequent pair, predict a
+    # self-loop's log complement and retain all signed float32 bit errors.
+    # Other topologies are equally reversible, with more nonzero errors.
+    words = np.frombuffer(raw, "<u4", n, start)
+    pair = words[1 : n if n % 2 else n - 1].reshape(-1, 2)
+    x, pos = np.unique(pair[:, 0].view("<f4"), return_inverse=True)
+    # Decimal keeps the prediction independent of the platform's libm.
+    with localcontext(Context(prec=22)):
+        table = [
+            float((1 - Decimal.from_float(float(p)).exp()).ln()) if -100 < p < -1e-12 else 0
+            for p in x
+        ]
+    predicted = np.asarray(table, "<f4").view("<u4")[pos]
+    target = pair[:, 1]
+    if inverse:
+        target[:] = predicted + ((target >> 1) ^ -(target & 1))
+    else:
+        delta = (target - predicted).view("<i4")
+        target[:] = (delta << 1) ^ (delta >> 31)
+    return raw
+
+
+def _metadata(data, lattice, inverse):
+    src, out = BytesIO(data), BytesIO()
+    if lattice:
+        out.write(sat._take(src, 4))
+    for name in (*sat._SIDE, "header"):
+        part = sat._take(src, sat._size(src))
+        if name == "tree":
+            part = _leaves(part, inverse)
+        elif name == "final.mat" and part.startswith(b"\0BFM "):
+            part = part[:15] + _planes(part[15:], 4, inverse)
+        elif name == "header":
+            part = _transitions(part, inverse)
+        out.write(sat._int(len(part)) + part)
+    if lattice:
+        # Group similar mixture weights by PDF size without storing an index.
+        _, pdfs = sat._shape(part)
+        raw = sat._take(src, 2 * pdfs)
+        counts = np.frombuffer(raw, "<u2").astype("i4")
+        weights = np.frombuffer(sat._take(src, int(counts.sum()) * 2), "u1").reshape(2, -1)
+        order = np.argsort(np.repeat(counts, counts), kind="stable")
+        if inverse:
+            order = np.argsort(order)
+        out.write(raw + weights[:, order].tobytes())
+    return out.getvalue() + src.read()
+
+
+def topology(data, *, inverse=False):
+    """Check the uncompressed header independently of the host's XZ encoder."""
+    if inverse:
+        if data[:4] != struct.pack("<I", zlib.crc32(data[4:])):
+            raise ValueError("Corrupt topology storage")
+        data = data[4:]
+    elif data[4:8] != struct.pack("<I", zlib.crc32(data[8:])):
+        raise ValueError("Acoustic seed checksum mismatch")
+    if data[:4] not in STRUCTURED:
+        raise ValueError("Unexpected acoustic metadata type")
+    lattice = data.startswith(b"GMC")
+    # After the tag and CRC, GMC stores a size marker and PRD three uint16s.
+    start = 9 if lattice else 14
+    try:
+        length = struct.unpack_from("<I", data, start)[0]
+        end = start + 4 + length
+        raw = lzma.decompress(data[start + 4 : end])
+        transformed = _metadata(raw, lattice, inverse)
+        packed = lzma.compress(transformed, preset=6 if inverse and not lattice else 4)
+    except (struct.error, lzma.LZMAError) as exc:
+        raise ValueError("Corrupt acoustic metadata") from exc
+    body = data[8:start] + struct.pack("<I", len(packed)) + packed + data[end:]
+    if inverse:
+        if data[4:8] != struct.pack("<I", zlib.crc32(transformed)):
+            raise ValueError("Restored acoustic metadata checksum mismatch")
+        return data[:4] + struct.pack("<I", zlib.crc32(body)) + body
+    result = data[:4] + struct.pack("<I", zlib.crc32(raw)) + body
+    return struct.pack("<I", zlib.crc32(result)) + result
