@@ -474,7 +474,7 @@ def _write_csv(path, rows):
 
 def _release(app, base, lang, sessions, blend):
     """Bind an evaluation to the same program and acoustic branches as listen."""
-    from . import small_run
+    from . import small_run, small_source
 
     base = base.resolve()
     key, *flags = (base.parent / ".ready").read_text().split()
@@ -485,6 +485,13 @@ def _release(app, base, lang, sessions, blend):
         if any(name.startswith("native/") for name in names) != ("native" in flags):
             raise ValueError("Inconsistent native speech tools")
         sealed = "experiments/asr/small_assets.py" in names
+        if small_source.BLOCK in names or (
+            small_source.INIT in names and archive.getinfo(small_source.INIT).file_size
+        ):
+            from . import small_source_pack
+
+            small_source_pack.verify(archive)
+            sealed = True
         single = "zh_graph/single" in names
         if lang == "zh" and (
             single != ("single-zh" in flags) or single == ("acoustic/tree.sat" in names)
