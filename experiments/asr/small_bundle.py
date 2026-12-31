@@ -37,11 +37,12 @@ MODULES = (
     "small_sat_storage",
     "small_storage",
     "small_zh",
+    "small_zh_joint",
     "small_zh_prior",
 )
 
 
-def _runtime_modules(assets):
+def _runtime_modules(assets, *, joint=False):
     """Drop only lazy imports that cannot be reached from these deployment seeds."""
     from . import small_lex, small_zh
 
@@ -65,8 +66,10 @@ def _runtime_modules(assets):
             omit.add("kaldi_syntax")
     if not (assets / "zh_lm" / small_zh.PRIOR).is_file():
         omit.add("small_zh_prior")
-    if prefix(assets / "en_lm/english.lm") in (b"EN4A", b"EN4B"):
-        omit.add("small_en_entropy")
+    if not joint:
+        omit.add("small_zh_joint")
+        if prefix(assets / "en_lm/english.lm") in (b"EN4A", b"EN4B"):
+            omit.add("small_en_entropy")
 
     # The context stream is bound to a vocabulary and LM by a 36-byte header.
     pairs = graph / small_lex.PAIRS
@@ -98,13 +101,14 @@ def _runtime_modules(assets):
 
 def _write(app, assets, *, max_bytes=None):
     """Store the sources verbatim and reject a package even one byte over budget."""
-    from . import small_graph_storage, small_storage
+    from . import small_graph_storage, small_storage, small_zh_joint
 
+    joint = small_zh_joint.store(assets)
     with ZipFile(app, "w") as z:
         z.writestr(ZipInfo("__main__.py"), b"from experiments.asr.small_run import main\nmain()\n")
         for pkg in ("experiments", "experiments/asr"):
             z.writestr(ZipInfo(f"{pkg}/__init__.py"), b"")
-        for name in _runtime_modules(assets):
+        for name in _runtime_modules(assets, joint=bool(joint)):
             src = kaldi_pack.SOURCE / f"{name}.py"
             z.writestr(ZipInfo(f"experiments/asr/{src.name}"), src.read_bytes())
         for f in sorted(assets.rglob("*")):
@@ -112,6 +116,9 @@ def _write(app, assets, *, max_bytes=None):
                 raise ValueError("Deployment assets must not contain symlinks")
             if f.is_file():
                 name = f.relative_to(assets).as_posix()
+                if name in joint:
+                    z.writestr(ZipInfo(name), joint[name])
+                    continue
                 content = small_graph_storage.store(name, f.read_bytes(), assets)
                 z.writestr(ZipInfo(name), small_storage.store(name, content))
     counts = small_run.sizes(app)
