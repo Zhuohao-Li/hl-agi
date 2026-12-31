@@ -9,6 +9,7 @@ import pytest
 
 from experiments.asr import kaldi_calibration as rank
 from experiments.asr import kaldi_syntax, kaldi_tiny, kaldi_tiny_fit
+from experiments.asr import kaldi_tiny_calibration_fit as arc_fit
 
 
 @pytest.fixture(scope="module")
@@ -292,3 +293,36 @@ def test_tuned_tiny_arcs_need_bound_tables_and_an_explicit_flag(payloads, magic)
     lm = (1, 2, lambda seq: (-11, -10, -8, -8.5, -1))
     score = new.wrap(lm)[2]((4, 6))[0]
     assert score == pytest.approx(0.9 * (-11 + 0.841 * 10.5) - 0.096)
+
+
+def test_train_and_inference_costs_match_for_an_entire_path(payloads, monkeypatch):
+    grammar, neighbors, words = payloads
+    grammar = b"TC02" + grammar[4:43] + b"\x07" + grammar[44:]
+    tiny = kaldi_tiny.Tiny(grammar, hashlib.sha256(grammar).digest() + neighbors, words)
+
+    def context(seq):
+        return ({4: -9, 5: -11, 2: -7}[seq[-1]], -10, -8, -8.5, -1)
+
+    def lex(word):
+        return (word, *([0] * 9))
+
+    raw = 1, 2, context
+    lm = tiny.wrap(raw)
+    paths = ["0 1 4 5,8,", "1 2 5 4,2,", "2 1,0,"]
+
+    def costs(rows):
+        return np.sum([list(map(float, r.split()[-1].split(",")[:2])) for r in rows], axis=0)
+
+    graph, acoustic = costs(rank._calibrate(paths, lm, None, lm_only=True))
+    features = arc_fit._features(tiny, raw, lex)((4, 5), graph, acoustic)
+    # Include the end of the sentence and exactly one missing common-word pair.
+    assert features[4:] == pytest.approx([0.25, 1, 1, -1, -0.5])
+    g, a = costs(rank._calibrate(paths, lm, lex))
+    assert features[0] == pytest.approx((g + a / 15) / 1.5)
+    monkeypatch.setattr(tiny, "tuned", True)
+    g, a = costs(rank._calibrate(paths, tiny.wrap(raw), lex))
+    delta = np.array([0.841, 0.243, 0.119, 1.47, -0.096, 0.311, 0.159, 0.205])
+    delta -= [0.75, 0.15, 0.0375, 0.9, 0, 0, 0.125, 0]
+    delta[:3] /= [0.75, 0.15, 0.0375]
+    factor = rank.WEIGHTS[2] - rank.WEIGHTS[0] - 2 / 3
+    assert features[0] + factor * (features[1:] @ delta) == pytest.approx((g + a / 15) / 1.5)
