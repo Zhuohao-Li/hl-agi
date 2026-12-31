@@ -24,12 +24,13 @@ class Tiny:
             or hashlib.sha256(labels).digest() != digest
             or n != len(labels.splitlines())
             or k != 160
-            or (flag != 3 and (magic == b"TC01" or flag != 7))
+            or (flag != 3 and (magic == b"TC01" or flag not in (7, 15)))
             or not q
             or not bw
         ):
             raise ValueError("Wrong English grammar or word file")
         self.common = bool(flag & 4)
+        self.tuned = bool(flag & 8)
         raw = lzma.decompress(grammar[fmt.size :])
         if magic == b"TC03":
             start = 2 * n + k * k
@@ -81,9 +82,21 @@ class Tiny:
             a, b = seq[-2:]
             u, v = group[a], group[b]
             cls = float(self.unigram[b] + self.pair[u, v])
-            if len(seq) >= 3:
-                cls += float(self.triple[group[seq[-3]], u, v])
-            special = int(self.left[rank[b], u]) + int(self.right[rank[a], v])
+            extra = float(self.triple[group[seq[-3]], u, v]) if len(seq) >= 3 else 0.0
+            cls += extra
+            left, right = int(self.left[rank[b], u]), int(self.right[rank[a], v])
+            special = left + right
+            if self.tuned:
+                # Frozen 100h SAT candidates, speaker-disjoint train-clean-360 calibration.
+                first = lp == un + bo
+                coeff = 0.841 if first else 0.243 if lp == bi + bo else 0.119
+                score = 0.9 * (lp + coeff * (cls - lp + 0.5 * bo))
+                score += 0.205 * extra + 1.47 * special / 8
+                if first:
+                    score -= 0.096
+                    if rank[a] and rank[b]:
+                        score += 0.311 + 0.159 * bo
+                return score, un, bi, tri, bo, lp - score
             # After the longest explicit match, the remaining penalties sum to bo.
             # Quarter-nat costs make matching by score deterministic even on ties.
             coeff = 0.75 if lp == un + bo else 0.15 if lp == bi + bo else 0.0375

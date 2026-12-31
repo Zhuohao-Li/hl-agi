@@ -162,6 +162,7 @@ def _pack_syntax(
     previous=False,
     class_lm=None,
     common=False,
+    tuned=False,
     class_topic=False,
 ):
     """Use exactly the vocabulary that small_lex restores on a fresh host."""
@@ -182,7 +183,13 @@ def _pack_syntax(
             from . import kaldi_tiny_fit
 
             tables = kaldi_tiny_fit.build(
-                class_lm, wordfile, table, temp_dir=tmp, common=common, topic=class_topic
+                class_lm,
+                wordfile,
+                table,
+                temp_dir=tmp,
+                common=common,
+                topic=class_topic,
+                tuned=tuned,
             )
             names = ["tri.bin", "special.bin"]
             if class_topic:
@@ -298,6 +305,7 @@ def build(
     english_syntax=False,
     english_class_lm=None,
     english_common=False,
+    english_arc_fit=False,
     english_class_topic=False,
     clean460=False,
     english_topic=None,
@@ -353,6 +361,8 @@ def build(
         raise ValueError("--english-class-lm requires --calibrate-en without --english-syntax")
     if english_common and english_class_lm is None:
         raise ValueError("--english-common requires --english-class-lm")
+    if english_arc_fit and not english_common:
+        raise ValueError("--english-arc-fit requires --english-common")
     if english_class_topic and english_class_lm is None:
         raise ValueError("--english-class-topic requires --english-class-lm")
     syntax = english_syntax or english_class_lm is not None
@@ -451,6 +461,7 @@ def build(
                             previous=english_previous,
                             class_lm=english_class_lm,
                             common=english_common,
+                            tuned=english_arc_fit,
                             class_topic=english_class_topic,
                         )
                     if english_margin is not None:
@@ -525,6 +536,11 @@ if __name__ == "__main__":
         "--english-common",
         action="store_true",
         help="Keep more backoff cost when two common words have no stored transition",
+    )
+    parser.add_argument(
+        "--english-arc-fit",
+        action="store_true",
+        help="Use speaker-held-out SAT calibration of the tiny English class scores",
     )
     parser.add_argument(
         "--english-class-topic",
@@ -672,6 +688,7 @@ if __name__ == "__main__":
         english_syntax=args.english_syntax,
         english_class_lm=args.english_class_lm,
         english_common=args.english_common,
+        english_arc_fit=args.english_arc_fit,
         english_class_topic=args.english_class_topic,
         english_topic=args.english_topic,
         english_previous=args.english_previous,

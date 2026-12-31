@@ -174,8 +174,8 @@ def test_build_class_fallback_without_shipping_original_syntax(tmp_path, monkeyp
     monkeypatch.setattr(english_text, "sentences", lambda: ["word"])
     monkeypatch.setattr(kaldi_syntax_fit, "build", lambda *a, **kw: b"full")
 
-    def fallback(path, words, syntax, *, temp_dir, common, topic):
-        assert common == topic
+    def fallback(path, words, syntax, *, temp_dir, common, topic, tuned):
+        assert common == topic == tuned
         assert path == source and syntax == b"full"
         assert words.read_text() == "word 0\n"
         if topic:
@@ -187,13 +187,15 @@ def test_build_class_fallback_without_shipping_original_syntax(tmp_path, monkeyp
         small_bundle.build(tmp_path / "bad.pyz", 1, english_common=True)
     with pytest.raises(ValueError, match="--english-class-lm"):
         small_bundle.build(tmp_path / "bad.pyz", 1, english_class_topic=True)
+    with pytest.raises(ValueError, match="--english-common"):
+        small_bundle.build(tmp_path / "bad.pyz", 1, english_arc_fit=True)
     small_bundle._pack_syntax(graph, tmp_path / "labels", class_lm=source)
     assert {p.name: p.read_bytes() for p in graph.iterdir()} == {
         "tri.bin": b"trigram",
         "special.bin": b"neighbor",
     }
     small_bundle._pack_syntax(
-        graph, tmp_path / "labels", class_lm=source, common=True, class_topic=True
+        graph, tmp_path / "labels", class_lm=source, common=True, class_topic=True, tuned=True
     )
     assert (graph / "topic.bin").read_bytes() == b"distant"
     with pytest.raises(ValueError, match="--calibrate-en"):
@@ -255,3 +257,38 @@ def test_sparse_costs_keep_scores_and_bind_neighbors(payloads, model):
     for bad in (mask[:-1], mask[:-1] + b"\0", mask + b"x"):
         with pytest.raises(ValueError, match="class mask"):
             kaldi_tiny.Tiny(header + lzma.compress(dense + bad), bound, words)
+
+
+@pytest.mark.parametrize("magic", [b"TC02", b"TC03"])
+def test_tuned_tiny_arcs_need_bound_tables_and_an_explicit_flag(payloads, magic):
+    grammar, neighbors, words = payloads
+    raw = lzma.decompress(grammar[44:])
+    if magic == b"TC03":
+        raw = raw[: -(160**3)] + kaldi_tiny_fit._sparse(raw[-(160**3) :])
+
+    def payload(flag):
+        return magic + grammar[4:43] + bytes((flag,)) + lzma.compress(raw, preset=0)
+
+    plain, adjusted = payload(7), payload(15)
+    old = kaldi_tiny.Tiny(plain, hashlib.sha256(plain).digest() + neighbors, words)
+    new = kaldi_tiny.Tiny(adjusted, hashlib.sha256(adjusted).digest() + neighbors, words)
+    assert old.common and new.common and not old.tuned and new.tuned
+    with pytest.raises(ValueError, match="Mismatched"):
+        kaldi_tiny.Tiny(adjusted, hashlib.sha256(plain).digest() + neighbors, words)
+    with pytest.raises(ValueError, match="Wrong English"):
+        kaldi_tiny.Tiny(payload(11), neighbors, words)
+    # Include a guaranteed trigram residual and the common-pair backoff case.
+    for lp in (-11, -9, -8):
+        lm = (1, 2, lambda seq, lp=lp: (lp, -10, -8, -8.5, -1))
+        before, after = (m.wrap(lm)[2]((1, 4, 5)) for m in (old, new))
+        weight = 0.841 if lp == -11 else 0.243 if lp == -9 else 0.119
+        expected = 0.9 * (lp + weight * (-7.5 - lp - 0.5))
+        expected += 1.47 * 2 / 8 - 0.205 * 0.5
+        if lp == -11:
+            expected += 0.311 - 0.159 - 0.096
+        assert before[0] != after[0]
+        assert after == pytest.approx((expected, *before[1:5], lp - expected))
+    # An unlisted target gets only the general one-word backoff adjustment.
+    lm = (1, 2, lambda seq: (-11, -10, -8, -8.5, -1))
+    score = new.wrap(lm)[2]((4, 6))[0]
+    assert score == pytest.approx(0.9 * (-11 + 0.841 * 10.5) - 0.096)

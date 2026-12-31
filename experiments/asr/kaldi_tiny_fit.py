@@ -74,7 +74,7 @@ def _sparse(cube):
     return np.packbits(values != 0).tobytes() + values[values != 0].tobytes()
 
 
-def from_counts(source, rank, counts, *, common=False):
+def from_counts(source, rank, counts, *, common=False, tuned=False):
     digest, group, un, bi, tri = source
     two, three, left, right = counts
     if len(rank) != len(group):
@@ -90,7 +90,10 @@ def from_counts(source, rank, counts, *, common=False):
     def code(x, scale):
         return np.rint(x * scale).clip(-127, 127).astype("i1").tobytes()
 
-    header = struct.pack("<4s32sIBBBB", b"TC03", digest, len(group), K, 2, 4, 7 if common else 3)
+    if tuned and not common:
+        raise ValueError("Tuned English arcs need common-word fallback")
+    flag = 15 if tuned else 7 if common else 3
+    header = struct.pack("<4s32sIBBBB", b"TC03", digest, len(group), K, 2, 4, flag)
     raw = group.tobytes() + code(un, 4) + code(bi, 4) + _sparse(code(sparse, 2))
     grammar = header + lzma.compress(raw)
     ids = np.argsort(rank)[:TOP]
@@ -104,9 +107,9 @@ def from_counts(source, rank, counts, *, common=False):
     return grammar, hashlib.sha256(grammar).digest() + lzma.compress(raw)
 
 
-def from_tokens(tokens, rank, syntax, words, *, common=False):
+def from_tokens(tokens, rank, syntax, words, *, common=False, tuned=False):
     source = _source(syntax, words)
-    return from_counts(source, rank, _counts(tokens, rank, source[1]), common=common)
+    return from_counts(source, rank, _counts(tokens, rank, source[1]), common=common, tuned=tuned)
 
 
 def _topic(grammar, rank, semantic):
@@ -122,7 +125,7 @@ def _topic(grammar, rank, semantic):
     return b"TT01" + hashlib.sha256(grammar).digest() + lzma.compress(packed.tobytes(), preset=6)
 
 
-def build(source, words, syntax, *, temp_dir=None, common=False, topic=False):
+def build(source, words, syntax, *, temp_dir=None, common=False, topic=False, tuned=False):
     """Return (grammar, neighbors), plus a third topic table if requested."""
     source, words = Path(source), Path(words)
     with source.open("rb") as stream:
@@ -137,7 +140,9 @@ def build(source, words, syntax, *, temp_dir=None, common=False, topic=False):
         if topic:
             profiles = kaldi_topic_fit._profiles(context, pairs)
         del pairs
-        grammar, neighbors = from_tokens(work / "tokens", rank, syntax, words, common=common)
+        grammar, neighbors = from_tokens(
+            work / "tokens", rank, syntax, words, common=common, tuned=tuned
+        )
     if not topic:
         return grammar, neighbors
     semantic = kaldi_topic_fit._encode(rank, kaldi_topic_fit._project(profiles), words)

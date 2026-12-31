@@ -126,9 +126,10 @@ def test_optional_build_shares_one_training_counter(tmp_path, monkeypatch):
         pairs = np.random.default_rng(1).integers(1, 50, (128, 96), dtype="u4")
         return np.arange(128), pairs.sum(axis=1), pairs
 
-    def build_arcs(tokens, order, syntax, labels, *, common):
+    def build_arcs(tokens, order, syntax, labels, *, common, tuned):
         assert tokens.read_bytes() == b"tokens" and labels == words
-        assert common == (len(calls) == 2)
+        assert common == (len(calls) >= 2)
+        assert tuned == (len(calls) == 3)
         return tables
 
     monkeypatch.setattr(kaldi_topic_fit, "SOURCE_SIZE", source.stat().st_size)
@@ -141,4 +142,5 @@ def test_optional_build_shares_one_training_counter(tmp_path, monkeypatch):
     extended = kaldi_tiny_fit.build(source, words, b"", topic=True, common=True)
     assert extended[:2] == tables
     assert extended[2].startswith(b"TT01" + hashlib.sha256(tables[0]).digest())
-    assert calls == [(source, words)] * 2
+    assert kaldi_tiny_fit.build(source, words, b"", topic=True, common=True, tuned=True) == extended
+    assert calls == [(source, words)] * 3
