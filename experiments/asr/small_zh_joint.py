@@ -39,33 +39,7 @@ def _degree(n):
 
 
 def _codes(f, context, values=None, *, wide=False):
-    """Model the leading bits of a gap. The remaining bits are close to uniform."""
-    if not len(context):
-        return np.empty(0, "i4")
-    if values is not None:
-        if wide:
-            shifts = (_degree(values) - 3).clip(min=0)
-            symbols = (values >> shifts) + (shifts << 3)
-        else:
-            symbols = values
-        _write(f, ans._encode(symbols, context, block=256))
-        if wide:
-            for i in range(shifts.max()):
-                f.write(np.packbits((values[shifts > i] >> i) & 1).tobytes())
-        return values
-    symbols = ans._decode(_read(f), context, block=256).astype("i4")
-    if not wide:
-        return symbols
-    shifts = ((symbols >> 3) - 1).clip(min=0)
-    if shifts.max() > 12:
-        raise ValueError("Invalid successor width")
-    out = (symbols - (shifts << 3)) << shifts
-    for i in range(shifts.max()):
-        selected = shifts > i
-        n = int(selected.sum())
-        bits = np.frombuffer(_take(f, (n + 7) // 8), "u1")
-        out[selected] += np.unpackbits(bits, count=n).astype("i4") << i
-    return out
+    return ans._field(f, context, values, 256, bits=3 if wide else 0)
 
 
 def _level(kf, mf, base, prev, prob, older, order, keys=None, masses=None):
