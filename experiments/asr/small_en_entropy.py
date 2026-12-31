@@ -8,6 +8,7 @@ earlier levels. Every stream uses the same small integer entropy coder.
 
 import struct
 import zlib
+from copy import copy
 from functools import partial
 from io import BytesIO
 
@@ -282,10 +283,12 @@ def decode_body(f, unigrams, ranked, *, lanes=512):
     """Restore the levels needed for Kaldi's breadth-first state layout."""
     q = struct.unpack("<B", f.read(1))[0]
     if q & _FOLDED:
-        if not 1 <= q & 63 <= 8:
+        if not 1 <= q & 31 <= 8:
             raise ValueError("Invalid English quantization")
-        context = _Context(unigrams, ranked, q & 63)
-        return [unigrams, *(_fold(context, f, k, 256 if q & 128 else 1024) for k in (2, 3, 4))]
+        context = _Context(unigrams, ranked, q & 31)
+        lanes = 256 if q & 128 else 1024
+        levels = (_fold(context, f, k, lanes, ladder=q & _LADDER) for k in (2, 3, 4))
+        return [unigrams, *levels]
     decode = partial(_decode, block=lanes) if q & 128 else _decode
     q &= 127
     if not 1 <= q <= 8:
@@ -300,6 +303,7 @@ def decode_body(f, unigrams, ranked, *, lanes=512):
 # Bit 6 of the quantizer selects the deployment-only predictive integer stream.
 # The original encoder determines phrase capacity before any of these changes.
 _FOLDED = 64
+_LADDER = 32  # Use the bigram if the trigram suffix lacks this continuation.
 
 
 def _width(x):
@@ -331,7 +335,10 @@ def _field(stream, context, value, lanes, *, bits=0):
     if not bits:
         return token
     shift = ((token >> bits) - 1).clip(min=0)
-    if shift.max() > (12 if bits == 3 else 14):
+    # A ladder can index three lists of up to 65,535 words. Only
+    # its one-bit mantissa needs 18-bit ranks. Keep legacy bounds.
+    limit = 16 if bits == 1 else 12 if bits == 3 else 14
+    if shift.max() > limit:
         raise ValueError("Oversized rank")
     value = (token - (shift << bits)) << shift
     for i in range(shift.max()):
@@ -344,10 +351,12 @@ def _field(stream, context, value, lanes, *, bits=0):
     return value
 
 
-def _fold(context, stream, order, lanes, level=None):
+def _fold(context, stream, order, lanes, level=None, *, ladder=False):
     """Fold counts and rank gaps, keeping all original costs and backoffs."""
     encode = level is not None
     compact = lanes == 256
+    if compact and ladder:
+        lanes = 128
     count = None
     if encode:
         rank, prob, count, bow = level
@@ -385,18 +394,41 @@ def _fold(context, stream, order, lanes, level=None):
         bins = 8
     bucket = groups[owner] * bins + pos * bins // count[owner]
     gap = None
+    fallback = ladder and order == 4
+    if fallback:
+        # At ABC, first try the list after BC. If it misses, use the list
+        # after C. Both lists already exist, so no word IDs need to be added.
+        pair = context.pair
+        pair.row = pair.uid[context.words]
     if encode:
         index, lower, suffix = context.coordinates(owner, rank, degree)
+        if fallback:
+            missing = suffix < 0
+            x, low, _ = pair.coordinates(owner[missing], rank[missing], pair.degree())
+            index[missing] = degree[owner[missing]] + x
+            lower[missing] = low
+            del x, low, missing
         if order > 2:
-            index = index[_ordered(owner, index, 17)]
+            index = index[_ordered(owner, index, 18)]
         gap = np.diff(index, prepend=np.int32(0)) - 1
         gap[starts[active]] = index[starts[active]]
         del index
-    gap = _field(stream, bucket, gap, lanes, bits=2)
+    gap = _field(stream, bucket, gap, lanes, bits=1 if ladder else 2)
     if not encode:
         x = np.cumsum(gap + 1, dtype="i4")
         x -= np.repeat(np.where(starts, x[starts - 1], 0), count) + 1
+        if fallback:
+            missing = x >= degree[owner]
+            row = owner[missing]
+            limit = degree[row]
+            y, low, _ = pair.recover(row, pair.degree(), x[missing] - limit)
+            x[missing] = limit + y
+            del y, row, limit
         rank, lower, suffix = context.recover(owner, degree, x)
+        if fallback:
+            lower[missing] = low
+            del low, missing
+        del x
         if order > 2:
             by_word = _ordered(owner, rank, 16)
             rank, lower, suffix = rank[by_word], lower[by_word], suffix[by_word]
@@ -415,6 +447,8 @@ def _fold(context, stream, order, lanes, level=None):
     cost = _field(stream, bucket, cost, lanes)
     if order < 4:
         context.index(count, owner, rank, cost, suffix)
+        if order == 2 and ladder:
+            context.pair = copy(context)
     if not encode:
         return rank.astype("u2"), -cost.astype("f4") / context.q, count, (-bo).astype("f4") / 4
 
@@ -440,16 +474,18 @@ def repack(data):
     )
     head = data[: source.tell()]
     tag = data[len(head)]
-    if tag & _FOLDED:
+    ladder = implicit
+    if tag & _FOLDED and (not ladder or tag & _LADDER):
         return data
     levels = decode_body(source, first, ranked, lanes=128 if implicit else 512)
     if source.read(1):
         raise ValueError("Trailing English model data")
-    context = _Context(first, ranked, tag & 127)
+    context = _Context(first, ranked, tag & 31)
     body = BytesIO()
-    body.write(bytes([tag | _FOLDED]))
+    body.write(bytes([tag | _FOLDED | (_LADDER if ladder else 0)]))
+    lanes = 256 if tag & 128 else 1024
     for order in (2, 3, 4):
-        _fold(context, body, order, 256 if tag & 128 else 1024, levels[order - 1])
+        _fold(context, body, order, lanes, levels[order - 1], ladder=ladder)
     encoded = head + body.getvalue()
     if len(encoded) >= len(data):
         return data

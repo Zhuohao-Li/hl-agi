@@ -70,7 +70,8 @@ def test_unmodified_carpa_in_both_precision_settings(tmp_path, implicit):
         stored = z.read("en_lm/english.lm")
     assert len(stored) < len(original)
     assert stored.startswith(head)
-    assert stored[len(head)] == body[0] | codec._FOLDED
+    flags = codec._FOLDED | (codec._LADDER if implicit else 0)
+    assert stored[len(head)] == body[0] | flags
     assert codec.repack(stored) == stored
     before, after = tmp_path / "old", tmp_path / "new"
     for data, path in [(original, before), (stored, after)]:
@@ -100,3 +101,58 @@ def test_variable_width_ranks_do_not_wrap_or_hide_truncation():
         codec._field(BytesIO(stream.getvalue()[:-1]), contexts, None, 256, bits=2)
     for data in (b"EN4A" + bytes(70000), b"EN4B", b"EN4J"):
         assert codec.repack(data) is data
+
+
+@pytest.mark.parametrize("ladder", [False, True])
+def test_long_suffix_then_short_suffix_then_unigram(ladder):
+    # Two different prefixes end in BC. The BC and C follower lists each
+    # contain 35,000 words. The last word misses both, needing an 18-bit rank.
+    ids = np.arange(1, 65536, dtype="u2")
+    first = (ids, np.full(len(ids), -7.25, "f4"), None, None)
+
+    def level(n, rows):
+        count = np.zeros(n, "i4")
+        for key, row in rows.items():
+            count[key] = len(row)
+        ranks = np.concatenate(list(rows.values())).astype("u2")
+        prob = -(np.arange(len(ranks)) % 33).astype("f4") / 4
+        backoff = np.where(count > 0, -0.5, 0.0).astype("f4")
+        return ranks, prob, count, backoff
+
+    bigrams = level(len(ids), {0: [1], 1: [2], 2: np.arange(35000), 3: [1]})
+    # Rank 30,000 occurs only after C, rank 35,000 only after BC.
+    trigrams = level(len(bigrams[0]), {0: [2], 1: np.r_[0:30000, 30001:35001], 35002: [2]})
+    fourgrams = level(len(trigrams[0]), {0: [65534], 35001: [1, 30000, 35000, 65534]})
+    rows = [bigrams, trigrams, fourgrams]
+    stream = BytesIO()
+    stream.write(bytes([4 | 128 | codec._FOLDED | (codec._LADDER if ladder else 0)]))
+    ctx = codec._Context(first, ids)
+    for k, row in enumerate(rows, 2):
+        codec._fold(ctx, stream, k, 256, row, ladder=ladder)
+    stream.seek(0)
+    restored = codec.decode_body(stream, first, ids)
+    assert not stream.read()
+    for before, after in zip(rows, restored[1:], strict=True):
+        for x, y in zip(before, after, strict=True):
+            assert x.tobytes() == y.tobytes()
+    payload = stream.getvalue()
+    with pytest.raises(ValueError, match="Truncated"):
+        codec.decode_body(BytesIO(payload[:-1]), first, ids)
+    wrong_flag = bytes([payload[0] ^ codec._LADDER]) + payload[1:]
+    with pytest.raises(ValueError):
+        codec.decode_body(BytesIO(wrong_flag), first, ids)
+
+
+@pytest.mark.parametrize("bits,limit", [(1, 16), (2, 14), (3, 12)])
+def test_only_ladder_gaps_accept_eighteen_bit_ranks(bits, limit):
+    context = np.zeros(1, "i4")
+    values = np.array([(1 << (limit + bits + 1)) - 1], "i4")
+    stream = BytesIO()
+    codec._field(stream, context, values, 256, bits=bits)
+    stream.seek(0)
+    np.testing.assert_array_equal(codec._field(stream, context, None, 256, bits=bits), values)
+    token = np.array([(limit + 2) << bits], "i4")
+    block = codec._encode(token, context, block=256)
+    oversized = BytesIO(struct.pack("<I", len(block)) + block)
+    with pytest.raises(ValueError, match="Oversized"):
+        codec._field(oversized, context, None, 256, bits=bits)
