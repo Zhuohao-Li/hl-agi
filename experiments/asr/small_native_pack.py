@@ -77,7 +77,16 @@ def _payload(directory, *, arm64_bcj=False):
         yield "native/" + key, data
 
 
-def pack(app, tools, output, max_bytes, *, compress_source=False, arm64_bcj=False):
+def pack(
+    app,
+    tools,
+    output,
+    max_bytes,
+    *,
+    compress_source=False,
+    arm64_bcj=False,
+    compress_licenses=False,
+):
     if type(max_bytes) is not int or not 1 <= max_bytes <= small_run.LIMIT:
         raise ValueError(f"Expected a byte limit in [1, {small_run.LIMIT}]")
     if output.is_symlink() or output.suffix != ".pyz" or app.resolve() == output.resolve():
@@ -91,7 +100,10 @@ def pack(app, tools, output, max_bytes, *, compress_source=False, arm64_bcj=Fals
 
             def write(name, data):
                 # zipimport can load deflated .py files directly, including in isolated mode.
-                if compress_source and data and small_run.is_source(name):
+                if data and (
+                    (compress_source and small_run.is_source(name))
+                    or (compress_licenses and name in small_run.LICENSES)
+                ):
                     archive.writestr(ZipInfo(name), data, ZIP_DEFLATED, compresslevel=9)
                 else:
                     archive.writestr(ZipInfo(name), data)
@@ -103,7 +115,7 @@ def pack(app, tools, output, max_bytes, *, compress_source=False, arm64_bcj=Fals
             for key, data in _payload(tools.resolve(), arm64_bcj=arm64_bcj):
                 if key == "native/" + native.LICENSES[0] and data == shared:
                     continue
-                archive.writestr(ZipInfo(key), data)
+                write(key, data)
         counts = small_run.sizes(target)
         if counts.total() >= max_bytes:
             raise ValueError(f"Package uses {counts.total()} bytes, must be below {max_bytes}")
@@ -123,6 +135,11 @@ if __name__ == "__main__":
         "--arm64-bcj",
         action="store_true",
         help="Use xz --arm64 at build time. Requires Python liblzma with ARM64 support to unpack.",
+    )
+    parser.add_argument(
+        "--compress-licenses",
+        action="store_true",
+        help="Keep license files visible with ZIP DEFLATE",
     )
     report = pack(**vars(parser.parse_args()))
     print(dict(report), report.total(), "bytes")

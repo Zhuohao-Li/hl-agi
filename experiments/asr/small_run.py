@@ -15,6 +15,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 LIMIT = 100_000_000
 ROOTS = {"en": "variants/en/deep/expand", "zh": "context/zh", "tree": "tree/zh"}
 LANGUAGES = {"en": ("en",), "zh": ("zh", "tree")}
+LICENSES = {
+    "recipes/COPYING",
+    "native/licenses/Kaldi.COPYING",
+    "native/licenses/OpenFst.COPYING",
+    "native/licenses/NOTICES",
+}
 
 
 def is_source(name):
@@ -29,8 +35,12 @@ def sizes(app):
     with ZipFile(app) as archive:
         for info in archive.infolist():
             source = is_source(info.filename)
-            if info.compress_type and not (source and info.compress_type == ZIP_DEFLATED):
-                raise ValueError("Only Python source may use outer compression (DEFLATE)")
+            if info.compress_type and not (
+                (source or info.filename in LICENSES) and info.compress_type == ZIP_DEFLATED
+            ):
+                raise ValueError(
+                    "Only Python source and licenses may use outer compression (DEFLATE)"
+                )
             group = "python" if source else info.filename.split("/")[0]
             counts[group] += info.compress_size
     size = app.stat().st_size

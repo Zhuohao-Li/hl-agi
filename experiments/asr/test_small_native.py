@@ -249,6 +249,8 @@ def test_only_source_deflates_and_the_physical_limit_includes_the_directory(inpu
     ("name", "codec"),
     [
         ("acoustic/en.py", ZIP_DEFLATED),
+        ("recipes/COPYING", ZIP_LZMA),
+        ("native/licenses/extra", ZIP_DEFLATED),
         ("experiments/asr/nested/file.py", ZIP_DEFLATED),
         ("experiments/asr/table.bin", ZIP_DEFLATED),
         ("experiments/asr/small_run.py", ZIP_LZMA),
@@ -262,19 +264,26 @@ def test_no_second_compression_of_assets_or_unsupported_source_formats(tmp_path,
         small_run.sizes(app)
 
 
+@pytest.mark.parametrize("compress", [True, False])
 @pytest.mark.parametrize("same", [True, False])
 def test_identical_license_is_stored_once_and_both_installed_copies_are_exact(
-    inputs, apple, monkeypatch, same
+    inputs, apple, monkeypatch, same, compress
 ):
     app, tools, output = inputs
     license_text = (tools / native.LICENSES[0]).read_bytes()
     monkeypatch.setattr(native, "KALDI_COPY", hashlib.sha256(license_text).hexdigest())
     with ZipFile(app, "a") as archive:
         archive.writestr(native.COPYING, license_text if same else b"another revision")
-    report = small_native_pack.pack(app, tools, output, 10_000_000)
+    report = small_native_pack.pack(app, tools, output, 10_000_000, compress_licenses=compress)
     assert report.total() == output.stat().st_size
     with ZipFile(output) as archive:
         assert ("native/" + native.LICENSES[0] not in archive.namelist()) == same
+        for entry in archive.infolist():
+            license_file = entry.filename in small_run.LICENSES
+            assert entry.compress_type == (
+                ZIP_DEFLATED if compress and license_file else ZIP_STORED
+            )
+        assert archive.read(native.COPYING) == (license_text if same else b"another revision")
         folder = tools.parent / "installed"
         native.unpack(archive, folder)
         assert (folder / native.LICENSES[0]).read_bytes() == license_text
