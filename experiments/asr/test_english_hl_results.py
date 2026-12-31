@@ -80,6 +80,35 @@ def test_tiny_english_calibration_uses_the_same_probe():
     assert sum(d < 0 for d in difference) == 27
 
 
+def test_compact_reranking_scores_match_both_original_splits():
+    with Path(__file__).with_name("english-hl-compact.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == len({r["id"] for r in rows}) == 1025
+    for split, reference in (("probe", 8089), ("select", 12313)):
+        part = [r for r in rows if r["split"] == split]
+        kaldi_clean_dev.check_ids(split, [r["id"] for r in part])
+        assert sum(int(r["reference"]) for r in part) == reference
+        with Path(__file__).with_name(f"english-hl-{split}.csv").open() as f:
+            for previous, current in zip(csv.DictReader(f), part, strict=True):
+                assert (previous["id"], previous["reference"]) == (
+                    current["id"],
+                    current["reference"],
+                )
+                if split == "probe":
+                    assert previous["v5"] == current["v5"]
+    _check_scores(
+        rows,
+        (
+            ("v5", 1756, 394, 9.2697),
+            ("previous", 1617, 422, 8.3995),
+            ("both", 1591, 421, 8.3647),
+            ("margin", 1581, 419, 8.3080),
+            ("common", 1939, 362, 9.9651),
+            ("arcs", 1920, 368, 9.9574),
+        ),
+    )
+
+
 def test_selection_compares_the_same_policies_on_other_recordings():
     with Path(__file__).with_name("english-hl-basis.csv").open() as f:
         probe = list(csv.DictReader(f))
