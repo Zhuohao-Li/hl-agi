@@ -211,7 +211,7 @@ def _unpack_relative(stream, total, dim, sat_step, si_step):
 
 def unpack(data, sat):
     """Materialize a new exp/sat without referring to any training files."""
-    if data.startswith((b"GMC4", b"GMC5", b"GMC6")):
+    if data.startswith((b"GMC4", b"GMC5", b"GMC6", b"GMC7")):
         from . import small_lattice
 
         return small_lattice.unpack(data, sat)

@@ -1,4 +1,4 @@
-"""GMC4, GMC5 and GMC6. Decorrelated SAT lattice coding and sparse SI residuals."""
+"""GMC4 through GMC7. Decorrelated SAT lattice coding and sparse SI residuals."""
 
 import lzma
 import struct
@@ -14,6 +14,7 @@ from . import small_centroids as base
 MAGIC = b"GMC4"
 COMPACT = b"GMC5"
 ADAPTIVE = b"GMC6"
+PAIRED = b"GMC7"
 
 
 def _contexts(logweights, counts, dim):
@@ -90,10 +91,17 @@ def _transform(x, rotation):
     return np.einsum("ij,jk->ik", x, rotation)
 
 
-def _primary(x, counts, w, step, frame, *, decode=False):
+def _exposure(w, counts, levels):
+    if levels is None:
+        return w
+    return w * np.repeat(np.exp(levels.astype("f8") / 16), counts)
+
+
+def _primary(x, counts, w, step, frame, *, decode=False, levels=None):
     # In the training paths, alignment weights predict occupancy more directly
     # than the discriminatively adjusted final-model weights.
     mass = np.repeat(counts.astype("f8") ** 4, counts) * w[0] ** 0.2 * w[1] ** 0.8
+    mass = _exposure(mass, counts, levels)
     factor = (mass / np.exp(np.log(mass).mean())).clip(0.1, 30.0) ** (-0.4)
     steps = (step / 1000 * factor / np.exp(np.log(factor).mean()))[:, None]
     basis, var = frame
@@ -158,7 +166,17 @@ def _correction(x, pred, weights, counts, step, *, axes=None):
     return result if decode else (codes, axes)
 
 
-def pack(sat, step=185, correction=420, *, full_shrink=False, gaussians=None):
+def pack(
+    sat,
+    step=185,
+    correction=420,
+    *,
+    full_shrink=False,
+    gaussians=None,
+    share=0.0,
+    occupancy=None,
+    boundaries=None,
+):
     """Encode a topology-compatible GMM pair from a local exp/sat directory."""
     model = c._load(sat)
     if gaussians is not None:
@@ -181,12 +199,21 @@ def pack(sat, step=185, correction=420, *, full_shrink=False, gaussians=None):
         # prior variance by the same factor restores the full Wiener estimate
         # without changing the GMC4 stream format or its original reader.
         frame = frame[0], (0.6 * frame[1]).astype("<f4", copy=False)
-    restored, qa = _primary(first, counts, weights, step, frame)
+    levels = None
+    if share or occupancy is not None or boundaries is not None:
+        from . import small_pair
+
+        levels = small_pair.allocation(counts, occupancy, boundaries)
+        if levels is not None and first.shape[2] % 8:
+            raise ValueError("Expected complete E8 blocks")
+        first = small_pair.share(first, second, weights, counts, share)
+    restored, qa = _primary(first, counts, weights, step, frame, levels=levels)
     _, coef = base._predict(restored, weights, counts, target=second)
     # Store ten fractional bits and predict from the transmitted coefficients.
     coef = np.rint(coef.astype("f8") / 4).astype("<i2")
     pred, _ = base._predict(restored, weights, counts, coef=coef.astype("i4") * 4)
-    qb, axes = _correction(second, pred, weights[1], counts, correction)
+    si = _exposure(weights[1], counts, levels)
+    qb, axes = _correction(second, pred, si, counts, correction)
     meta = BytesIO()
     meta.write(struct.pack("<HH", step, correction))
     for part in [(sat / f).read_bytes() for f in c._SIDE] + [header]:
@@ -194,6 +221,9 @@ def pack(sat, step=185, correction=420, *, full_shrink=False, gaussians=None):
     meta.write(counts.astype("<u2").tobytes())
     meta.write(logweights.tobytes())
     codes = np.concatenate((qa, qb)).transpose(0, 2, 1).copy()
+    if levels is not None:
+        meta.write(levels.tobytes())
+        return _encode(PAIRED, meta.getvalue(), counts, logweights, coef, (*frame, axes), codes)
     return _pack(meta.getvalue(), counts, logweights, coef, (*frame, axes), codes)
 
 
@@ -221,7 +251,7 @@ def _encode(tag, prefix, counts, logweights, coef, arrays, codes):
         context = _contexts(logweights, counts, codes.shape[1])
         encoded = base._encode(meta, codes.ravel(), context)
     else:
-        encoded = _compact(meta, counts, logweights, codes, adaptive=tag == ADAPTIVE)
+        encoded = _compact(meta, counts, logweights, codes, adaptive=tag in (ADAPTIVE, PAIRED))
     info = lzma.compress(meta.getvalue(), preset=4)
     body = c._int(len(info)) + info + encoded
     return tag + struct.pack("<I", zlib.crc32(body)) + body
@@ -376,7 +406,7 @@ def _expand(meta, stream, counts, logweights, dim, *, adaptive=False):
 
 def unpack(data, sat):
     """Restore both DiagGMMs, original transition model, tree and transforms."""
-    if not data.startswith((MAGIC, COMPACT, ADAPTIVE)) or data[4:8] != struct.pack(
+    if not data.startswith((MAGIC, COMPACT, ADAPTIVE, PAIRED)) or data[4:8] != struct.pack(
         "<I", zlib.crc32(data[8:])
     ):
         raise ValueError("Invalid centroid header or checksum")
@@ -395,7 +425,12 @@ def unpack(data, sat):
     logweights = np.frombuffer(c._take(meta, 2 * n), "u1").reshape(2, n)
     weights = base._normalize(logweights.astype("u2") * 2, counts)
     shape = (7 * dim + 1, 2 * dim)
-    packed = data.startswith((COMPACT, ADAPTIVE))
+    packed = data.startswith((COMPACT, ADAPTIVE, PAIRED))
+    levels = None
+    if data.startswith(PAIRED):
+        levels = np.frombuffer(c._take(meta, pdfs), "i1")
+        if np.any((levels < -40) | (levels > 40)):
+            raise ValueError("Invalid PDF exposure")
     raw = c._take(meta, 2 * shape[0] * shape[1])
     if packed:
         u = np.frombuffer(raw, "u1").reshape(2, -1).T.copy().view("<u2").reshape(shape)
@@ -406,15 +441,18 @@ def unpack(data, sat):
     var = np.frombuffer(c._take(meta, 8 * dim), "<f4").reshape(2, dim)
     axes = np.frombuffer(c._take(meta, 4 * dim * dim), "<i2").reshape(2, dim, dim)
     if packed:
-        q = _expand(meta, stream, counts, logweights, dim, adaptive=data.startswith(ADAPTIVE))
+        q = _expand(
+            meta, stream, counts, logweights, dim, adaptive=data.startswith((ADAPTIVE, PAIRED))
+        )
     else:
         q = base._decode(meta, stream, _contexts(logweights, counts, dim))
     qa, qb = q.reshape(2, 2, dim, n).transpose(0, 1, 3, 2)
     if not np.all(np.isfinite(var) & (var > 0)):
         raise ValueError("Invalid centroid variance")
-    first, _ = _primary(qa, counts, weights, step, (main, var), decode=True)
+    first, _ = _primary(qa, counts, weights, step, (main, var), decode=True, levels=levels)
     pred, _ = base._predict(first, weights, counts, coef=coef.astype("i4") * 4)
-    second = _correction(qb, pred, weights[1], counts, correction, axes=axes)
+    si = _exposure(weights[1], counts, levels)
+    second = _correction(qb, pred, si, counts, correction, axes=axes)
     for name, w, params in zip(c._MODELS, weights, (first, second), strict=True):
         files[name] = base._model(header, counts, w, params)
     sat = Path(sat)

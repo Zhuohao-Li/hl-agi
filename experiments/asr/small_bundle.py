@@ -95,12 +95,12 @@ def _runtime_modules(assets, *, joint=False):
     models = {prefix(path) for path in (assets / "acoustic").glob("*.sat")}
     if models and all(
         tag.startswith((b"x", b"BZh"))
-        or tag in (b"GMC3", b"GMC4", b"GMC5", b"GMC6", b"PRD1", b"PRD2", b"PRD3", b"HLR1")
+        or tag in (b"GMC3", b"GMC4", b"GMC5", b"GMC6", b"GMC7", b"PRD1", b"PRD2", b"PRD3", b"HLR1")
         for tag in models
     ):
-        if not models.intersection((b"GMC4", b"GMC5", b"GMC6")):
+        if not models.intersection((b"GMC4", b"GMC5", b"GMC6", b"GMC7")):
             omit.add("small_lattice")
-        if not models.intersection((b"GMC3", b"GMC4", b"GMC5", b"GMC6")):
+        if not models.intersection((b"GMC3", b"GMC4", b"GMC5", b"GMC6", b"GMC7")):
             omit.add("small_centroids")
         if not models.intersection((b"PRD1", b"PRD2", b"PRD3")):
             omit.add("small_fidelity")
