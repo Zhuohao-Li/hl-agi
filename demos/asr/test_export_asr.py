@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from zipfile import ZipFile
 
 import numpy as np
 
@@ -38,3 +39,10 @@ def test_reexport_is_stable_and_escapes_script_end():
     assert embed(html, data) == html
     data["examples"] = {"untrusted": "</script>"}
     assert embed(html, data).count("</script>") == html.count("</script>")
+
+
+def test_download_is_the_same_standalone_page():
+    page = Path(__file__).with_name("replay.html")
+    with ZipFile(page.with_suffix(".zip")) as archive:
+        assert archive.namelist() == [page.name]
+        assert archive.read(page.name) == page.read_bytes()
