@@ -33,6 +33,7 @@ MODULES = (
     "small_graph_zh",
     "small_lattice",
     "small_lex",
+    "small_lex_joint",
     "small_lex_storage",
     "small_recipes",
     "small_run",
@@ -45,7 +46,7 @@ MODULES = (
 )
 
 
-def _runtime_modules(assets, *, joint=False):
+def _runtime_modules(assets, *, joint=False, paired=False):
     """Drop only lazy imports that cannot be reached from these deployment seeds."""
     from . import small_lex, small_zh
 
@@ -58,6 +59,8 @@ def _runtime_modules(assets, *, joint=False):
     # The zipapp has no causal command. Keep the registration order deterministic.
     omit = {"kaldi_causal"}
     graph = assets / "en_graph"
+    if not paired and prefix(graph / small_lex.NAME) != b"LSX2":
+        omit.add("small_lex_joint")
     if prefix(assets / "en_lm/english.lm") != b"EN4D":
         omit.add("small_graph_predict")
     if not (graph / "calibrate").is_file():
@@ -112,18 +115,21 @@ def _write(app, assets, *, max_bytes=None):
     from . import (
         small_en_entropy,
         small_graph_storage,
+        small_lex_joint,
         small_storage,
         small_zh_full,
         small_zh_joint,
     )
 
     joint = small_zh_joint.store(assets) or small_zh_full.store(assets)
+    paired = small_lex_joint.store(assets)
+    combined = joint | paired
     scripts = small_recipes.collect(assets)
     with ZipFile(app, "w") as z:
         z.writestr(ZipInfo("__main__.py"), b"from experiments.asr.small_run import main\nmain()\n")
         for pkg in ("experiments", "experiments/asr"):
             z.writestr(ZipInfo(f"{pkg}/__init__.py"), b"")
-        for name in _runtime_modules(assets, joint=bool(joint)):
+        for name in _runtime_modules(assets, joint=bool(joint), paired=bool(paired)):
             if name == "small_recipes" and scripts is None:
                 continue
             src = kaldi_pack.SOURCE / f"{name}.py"
@@ -137,8 +143,8 @@ def _write(app, assets, *, max_bytes=None):
                 name = f.relative_to(assets).as_posix()
                 if scripts is not None and name in small_recipes.SCRIPTS:
                     continue
-                if name in joint:
-                    z.writestr(ZipInfo(name), joint[name])
+                if name in combined:
+                    z.writestr(ZipInfo(name), combined[name])
                     continue
                 content = small_graph_storage.store(name, f.read_bytes(), assets)
                 if name == "en_lm/english.lm":

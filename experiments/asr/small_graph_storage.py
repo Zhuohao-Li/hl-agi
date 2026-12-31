@@ -201,6 +201,11 @@ def restore_graphs(assets):
         path = assets / name
         if path.is_file():
             data = path.read_bytes()
+            if name == _RARE and data.startswith(b"LSX2"):
+                from . import small_lex_joint
+
+                small_lex_joint.restore(assets)
+                continue
             if name == "zh_graph/graph.xz" and data.startswith(b"GSH3"):
                 from . import small_zh_joint
 
