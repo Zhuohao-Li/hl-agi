@@ -113,6 +113,26 @@ def test_compact_reranking_scores_match_both_original_splits():
     )
 
 
+def test_english_graph_interpolation_uses_matched_development_recordings():
+    with Path(__file__).with_name("english-hl-graph.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    with Path(__file__).with_name("english-hl-compact.csv").open() as f:
+        control = list(csv.DictReader(f))
+    for old, new in zip(control, rows, strict=True):
+        for key in ("id", "split", "reference"):
+            assert old[key] == new[key]
+    _check_scores(rows, (("base460", 2035, 346, 10.7325), ("mix460", 2015, 347, 10.6899)))
+    for split, base, mix, better, worse in (
+        ("probe", 814, 803, 18, 7),
+        ("select", 1221, 1212, 28, 20),
+    ):
+        part = [r for r in rows if r["split"] == split]
+        assert sum(int(r["base460"]) for r in part) == base
+        assert sum(int(r["mix460"]) for r in part) == mix
+        gains = [int(r["base460"]) - int(r["mix460"]) for r in part]
+        assert (sum(d > 0 for d in gains), sum(d < 0 for d in gains)) == (better, worse)
+
+
 def test_selection_compares_the_same_policies_on_other_recordings():
     with Path(__file__).with_name("english-hl-basis.csv").open() as f:
         probe = list(csv.DictReader(f))
