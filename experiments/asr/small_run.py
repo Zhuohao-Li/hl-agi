@@ -138,6 +138,10 @@ def listen(app, work, lang, wavs, *, same_speaker=False):
     key, *langs = (work / ".ready").read_text().split()
     if lang not in langs or key != _key(app):
         raise ValueError("Wrong package or language in this workspace")
+    if "native" in langs:
+        from . import small_native
+
+        small_native.check_commands(work.resolve() / "native")
     lm, system = ("compact", "deep") if lang == "en" else ("blend", "context")
     if lang == "zh" and ("single-zh" in langs or (same_speaker and len(wavs) > 1)):
         lm = "charlm"

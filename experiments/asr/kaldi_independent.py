@@ -63,16 +63,9 @@ def _digest(wavs, config, pitch_config=None, *, native=None):
         # A different build of the same tool can round feature values differently.
         # A cache made by an external Kaldi must not stand in for this executable.
         result.update(b"\0native\0")
-        program = native / small_native.BIN
-        for file in (program, native / small_native.LIB):
-            if file.resolve() != file:
-                raise ValueError("Linked native speech binary")
+        for file in small_native.check_commands(native):
             with file.open("rb") as stream:
                 result.update(hashlib.file_digest(stream, "sha256").digest())
-        for name in small_native.COMMANDS:
-            link = program.parent / name
-            if not link.is_symlink() or link.readlink() != Path(program.name):
-                raise ValueError(f"Unexpected native command {name}")
     for key in sorted(wavs):
         result.update(key.encode() + b"\0")
         with Path(wavs[key]).open("rb") as stream:

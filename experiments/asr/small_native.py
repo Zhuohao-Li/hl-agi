@@ -44,6 +44,21 @@ def check_macho(data, name):
         raise ValueError(f"Expected arm64 Mach-O for {name}")
 
 
+def check_commands(folder):
+    """Keep a missing local command from silently selecting a host installation."""
+    program, library = folder / BIN, folder / LIB
+    for file in (program, library):
+        if file.resolve() != file or not file.is_file():
+            raise ValueError(f"Missing or linked native speech binary: {file.name}")
+    if not os.access(program, os.X_OK):
+        raise ValueError("Native speech decoder is not executable")
+    for name in COMMANDS:
+        link = program.parent / name
+        if not link.is_symlink() or str(link.readlink()) != program.name:
+            raise ValueError(f"Unexpected native command {name}")
+    return program, library
+
+
 def unpack(archive, folder):
     if os.uname().sysname != "Darwin" or os.uname().machine != "arm64":
         raise ValueError("This native speech bundle requires Apple silicon macOS")

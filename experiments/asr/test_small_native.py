@@ -112,6 +112,7 @@ def inputs(tmp_path):
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(data)
     program = tools / native.BIN
+    program.chmod(0o755)
     for name in native.COMMANDS:
         (program.parent / name).symlink_to(program.name)
     return app, tools, tmp_path / "installed.pyz"
@@ -158,6 +159,24 @@ def test_guard_native_program_inputs(inputs):
             partial.writestr(path, b"data")
     with pytest.raises(ValueError, match="Rebuild"):
         small_native_pack.pack(app, tools, output, 10_000_000)
+
+
+@pytest.mark.parametrize("change", ["permission", "alias", "library"])
+def test_listen_checks_the_dispatcher_before_using_any_host_command(inputs, change):
+    app, folder, _ = inputs
+    work = folder.parent
+    folder.rename(work / "native")
+    tools = work / "native"
+    (work / ".ready").write_text(small_run._key(app) + " en zh native assets=checked\n")
+    native.check_commands(tools)
+    if change == "permission":
+        (tools / native.BIN).chmod(0o644)
+    elif change == "alias":
+        (tools / "bin/lattice-mbr-decode").unlink()
+    else:
+        (tools / native.LIB).unlink()
+    with pytest.raises(ValueError, match="executable|lattice-mbr-decode|libfst"):
+        small_run.listen(app, work, "en", [])
 
 
 def test_native_feature_digest_binds_extractor_library_and_links(inputs):
