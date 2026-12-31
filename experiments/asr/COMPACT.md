@@ -188,6 +188,34 @@ W="$D/cache"
 
 `info` 输出各类分发字节数，`verify` 重算整个缓存的摘要与字节数。模型只需展开一次。只听一种语言时，可在 `prepare` 末尾加 `--lang en` 或 `--lang zh`。如果省略 `--work`，单次调用会临时构图，结束后清除该次构图目录。
 
+### 用前几句适配同一位说话人
+
+从 [f9f6a0b](https://github.com/Zhuohao-Li/hl-agi/commit/f9f6a0b) 开始，可以只输出当前录音的识别结果。把同一说话人已经说完的录音按时间顺序放在 `--history` 后面。第一句直接听写，后续每次调用只传入一条当前录音。换人时清空历史。不要把别人的说话声或后面才录到的句子放进历史。
+
+```sh
+set -e
+P=runs/compact/asr.pyz
+W=runs/compact/cache
+.venv/bin/python -I "$P" listen en one.wav --work "$W"
+.venv/bin/python -I "$P" listen en two.wav --work "$W" --history one.wav
+.venv/bin/python -I "$P" listen en three.wav --work "$W" --history one.wav two.wav
+.venv/bin/python -I "$P" listen zh 当前句.wav --work "$W" --history 上一句.wav
+```
+
+这项逐句适配只读语音。程序合并这些录音的倒谱统计，重新估计说话人变换，输出最后一条结果。每次需要完整录音，历史越长计算量越大。程序不会把录音、转写或适配参数写入持久缓存。两种语言都复用已有的批量适配路径，普通话多句调用只用主声学树，双树包的对照需同时考虑这项变化。`--same-speaker` 会打印全部结果，可以使用后文信息，不能和 `--history` 同时使用。
+
+替换 `small_run.py` 并重新压缩共享源码块。在 9,362,753 字节小包和 45,437,903 字节中包的源码组合上，分别多用 160 和 164 字节。无新增参数。以下[对照程序](small_history_eval.py)单独放在仓库中。每种语言各用 40 位开发说话人，每人按原录音编号排序取三句。第一句复用独立输出，第二、三句各比较独立听写与使用前缀后的结果。完成所有识别之后才读参考文本和计分。
+
+```sh
+set -e
+D=runs/compact
+for lang in en zh
+do
+  .venv/bin/python -m experiments.asr.small_history_eval \
+    "$lang" "$D/asr.pyz" "$D/cache" "$D/history-$lang.csv"
+done
+```
+
 ## 同口径对照
 
 用[完整评测步骤](OFFICIAL.md#复现全集及盲测对照)准备两组官方语音与特征。每个版本使用独立的搜索目录。以下命令沿用[原双语包](BILINGUAL.md)的特征。每条录音独立估计适配变换。声学输入、图、模型和词格的校验记录保存在搜索目录，输出 CSV 只存计数与摘要。
