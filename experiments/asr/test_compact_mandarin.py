@@ -39,6 +39,8 @@ def test_development_baseline_uses_the_same_recordings_and_character_counts():
         ("merge55", 49, 183, 74, 10.7957),
         ("merge55_coarse", 51, 184, 72, 10.8288),
         ("merge575", 49, 180, 71, 10.6861),
+        ("finer575", 49, 184, 72, 10.8714),
+        ("full65166", 48, 182, 73, 10.7903),
         ("domain", 51, 185, 72, 10.9499),
         ("segment575", 50, 189, 72, 11.0953),
         ("segment_dual", 42, 160, 78, 9.7394),
