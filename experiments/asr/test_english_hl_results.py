@@ -67,6 +67,19 @@ def _check_scores(rows, expected):
         assert round(rate * 100, 4) == mean
 
 
+def test_tiny_english_calibration_uses_the_same_probe():
+    with Path(__file__).with_name("english-hl-tiny.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    kaldi_clean_dev.check_ids("probe", [r["id"] for r in rows])
+    with Path(__file__).with_name("english-hl-probe.csv").open() as f:
+        for old, new in zip(csv.DictReader(f), rows, strict=True):
+            assert (old["id"], old["reference"]) == (new["id"], new["reference"])
+    _check_scores(rows, (("common", 808, 151, 10.3590), ("calibrated", 797, 159, 10.2746)))
+    difference = [int(r["common"]) - int(r["calibrated"]) for r in rows]
+    assert sum(d > 0 for d in difference) == 34
+    assert sum(d < 0 for d in difference) == 27
+
+
 def test_selection_compares_the_same_policies_on_other_recordings():
     with Path(__file__).with_name("english-hl-basis.csv").open() as f:
         probe = list(csv.DictReader(f))

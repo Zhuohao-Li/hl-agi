@@ -231,3 +231,39 @@ D=runs/english-hl
 | [select](english-hl-select.csv) | 925 | 909 | 7.3824% | 7.9561% | 259 / 612 | −0.0985 至 0.3607 |
 
 缩小语言模型后，候选、回退代价和后验都会改变。[压缩包的对照](COMPACT.md)需要从各自的声学输入重新生成候选。
+
+## 给小词表的回退规则估计八个系数
+
+[小包](COMPACT.md)删去大量低频英文搭配。若两词都很常见，却没有记录它们连在一起的概率，这个缺失本身有信息。另一种情况是生僻词很少出现，这时可以多参考左右词的语法类别。用三个系数分别处理只匹配到一个词、两个词和更长短语的情况，剩下五个系数处理常用邻词、单词回退、缺失常用词对和词类三元组。
+
+[拟合程序](kaldi_tiny_calibration_fit.py)使用上文 train-clean-360 的 1,842 条短录音。固定 100 小时声学树和原来的 17 个弧权重。每句先加入小包的词类回退分数，再取至多 64 条路径。取到的 74,302 条路径中有 74,110 条来自启用说话人适配的 1,829 句。用路径编辑距离扣除当前后验预测的错误数，按句中心化，再解带正则项的线性方程。整句的期望错误数只在拟合时参与计算。最后把每项变化换算成对语言打分的修正，保留三位小数。部署只用这八个常数，词类和邻词表的维度保持不变。
+
+在这 1,829 句上按读者分五折，用完整词格重排。只重估原有的 17 项时，错词从 1,727 增到 1,736。保留这 17 项、另估八个系数时，五折各少错 4、7、12、14、3 个词，共降至 1,687。这些折用于比较规则。未触发适配的 13 句在正式计分时始终保留。
+
+锁定八项后，固定声学候选，在[开发组 probe](english-hl-tiny.csv)复核。这次比较只改变词格上的语言打分。34 句少错，27 句多错。按 40 位读者成对重采样，WER 降幅的 95% 描述性区间为 −0.1040 至 0.3919 个百分点，仍包含零。
+
+| 小包重排 | 错词 / 8,089 | WER | 句均 WER | 全对 / 413 |
+| --- | ---: | ---: | ---: | ---: |
+| 原常用词回退 | 808 | 9.9889% | 10.3590% | 151 |
+| 另加八项 | 797 | 9.8529% | 10.2746% | 159 |
+
+按上文准备好训练材料与 `short` 后，以下命令构建用于估计八个系数的模型。已有封存的 `tiny-search` 时，去掉最后一条命令的 `--jobs 2` 可直接复算。
+
+```sh
+set -e
+D=runs/english-hl
+A=runs/acoustic-trial
+.venv/bin/python -m experiments.asr.small_bundle "$D/common.pyz" \
+  --max-bytes 10000000 --lexicon runs/adapted/librispeech-lexicon.txt \
+  --mmi "$D/smbr" --mmi-zh "$A/zh" --refine-zh --single-zh --sparse-zh \
+  --english-cascade --english-bytes 2000000 --english-grammar shared \
+  --calibrate-en single --english-common --english-class-topic \
+  --english-class-lm "$D/librispeech-lm-norm.txt.gz" --syntax-hours 460 \
+  --english-curvature --english-codec wiener --english-step 172 --english-si-step 420 \
+  --mandarin-codec wiener --mandarin-step 280 --mandarin-si-step 565
+.venv/bin/python -I "$D/common.pyz" prepare "$D/common" --lang en
+.venv/bin/python -m experiments.asr.kaldi_tiny_calibration_fit \
+  "$D/common/kaldi" "$D/short" "$D/tiny-search" --jobs 2
+```
+
+预期输出为 `(0.841, 0.243, 0.119, 1.47, -0.096, 0.311, 0.159, 0.205)`。使用 `--english-arc-fit` 构建时，[解码器](kaldi_tiny.py)按包内标志使用这些系数。绑定摘要会随标志一起改变，避免混用不同版本的词类和邻词表。
