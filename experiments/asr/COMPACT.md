@@ -6,9 +6,31 @@
 
 ## 体积口径
 
-50 MB 和 10 MB 分别要求整个文件严格小于 50,000,000 和 10,000,000 字节。[打包器](small_bundle.py)以 `--max-bytes` 检查最终文件，超限时保留原输出。两种语言共享一个 `.pyz`。Python 源码原样存放。所有模型参数、发音词典、配置、配套脚本和 ZIP 目录均计入，不再套一层 ZIP 压缩。
+50 MB 和 10 MB 分别要求整个文件严格小于 50,000,000 和 10,000,000 字节。[打包器](small_bundle.py)以 `--max-bytes` 检查最终文件，超限时保留原输出。两种语言共享一个 `.pyz`。应用的 Python 模块原样存放。所有模型参数、发音词典、配置、配套脚本和 ZIP 目录均计入，不再套一层 ZIP 压缩。
 
-主机另需 [Python、NumPy、Kaldi、OpenFst 和脚本工具](KALDI.md)。模型首次使用时从包内参数生成较大的搜索图，编译时还要临时空间。分发体积、展开后的文件大小、进程内存是三个不同指标。[缓存核验](small_assets.py)按文件实际长度统计，硬链接只算一次，记录内部符号链接的目标。它不测进程峰值内存。
+基础包使用[主机安装的 Kaldi 和 OpenFst](KALDI.md)。原生包把推理所用的语音程序、动态库和许可证也计入上述上限。两种包都依赖 Python、NumPy 和系统命令。模型首次使用时从包内参数生成较大的搜索图，编译时还要临时空间。分发体积、展开后的文件大小、进程内存是三个不同指标。[缓存核验](small_assets.py)按文件实际长度统计，硬链接只算一次，记录内部符号链接的目标。它不测进程峰值内存。
+
+## 把语音工具装进同一个文件
+
+当前原生构建适用于 Apple Silicon，Mach-O 最低系统版本为 macOS 26.0。本机使用 Python 3.12.13、NumPy 2.2.6。系统还要提供 Accelerate、libc++、libSystem、Bash、Perl 和常用 Unix 命令。这些通用运行环境不计入文件大小。训练工具和训练数据只在构建阶段使用。
+
+[构建脚本](small_native_build.py)校验本地 Kaldi 源码包，选取 GMM、声学特征、变换、词格和图搜索所需的源文件。48 个 Kaldi 入口和 4 个 [OpenFst 操作](native_fst.cc)按调用时的文件名共享同一个可执行程序。只支持配套脚本用到的 StdArc 操作。用 `otool -L` 核对，唯一额外的动态库为包内的 `libfst.26.dylib`。不包含 Kaldi 的神经网络组件。
+
+本机用同一工具链重新编译，两次得到的可执行文件和动态库分别逐字节一致。两者加上展开的许可证及说明共 3,955,640 字节。分发包分别压缩两个二进制文件，原样保留许可证。若两处 Kaldi 的 COPYING 都匹配固定版本，则只分发一份，安装时还原两份。[19 个脚本](small_recipes.py)共享一个 XZ 字典，程序内的固定清单决定每份脚本的安装位置。
+
+已按 [Kaldi 环境](KALDI.md)准备好本地源码归档、OpenFst 1.8.4 环境和软件包许可证，且安装 Apple clang++ 后，可从同版本的双语基础包构建原生包。以下示例以 10 MB 档为例，基础包需要预留工具空间，目标目录 `tools` 应为新路径。50 MB 档改用 `50000000`。
+
+```sh
+set -e
+D=runs/compact
+.venv/bin/python -m experiments.asr.small_native_build "$D/tools"
+.venv/bin/python -m experiments.asr.small_native_pack \
+  "$D/base.pyz" "$D/tools" "$D/asr.pyz" --max-bytes 10000000
+.venv/bin/python -I "$D/asr.pyz" info
+shasum -a 256 "$D/asr.pyz"
+```
+
+[原生打包器](small_native_pack.py)在写入所有文件及 ZIP 目录后重新检查总字节。准备和听写时无需给原生包指定外部语音工具。热启动先检查命令链接，完整的 `verify` 还会重新计算展开文件的摘要。更换包后使用新的缓存目录。单独调用音频特征程序时，原生构建和外部 Kaldi 的浮点结果可能略有不同。逐 WAV 评测需由对应版本重新提取特征。
 
 ## 哪些表可以由规则恢复
 
