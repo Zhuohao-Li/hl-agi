@@ -2,6 +2,7 @@
 
 import gzip
 import lzma
+import shutil
 import struct
 import zlib
 
@@ -140,3 +141,37 @@ def test_training_counts_verify_each_alignment_and_known_exclusions(tmp_path, mo
     counts.write_bytes(b"a 4\nb 2\nd 1\n")
     with pytest.raises(ValueError, match="feature keys"):
         small_pair.training_counts(*args)
+
+
+def test_paired_bundle_uses_original_alignments_for_a_discriminative_fit(tmp_path, monkeypatch):
+    from experiments.asr import small_bundle, small_mmi
+
+    original = _synthetic(tmp_path / "original", 8)
+    (original / ".complete").write_bytes(b"train")
+    training = shutil.copytree(original, tmp_path / "training")
+    fit = tmp_path / "mmi"
+    fitted = shutil.copytree(original, fit / "export/exp/sat")
+    observed = []
+    stats = np.array([[1500, 1000, 3000, 5000, 10000, 2000], [500, 750, 800, 3000, 9000, 1000]])
+
+    def counts(source, tools, *, missing):
+        assert source == training and tools == small_bundle.BASE / "env/bin"
+        observed.append(missing)
+        return stats
+
+    monkeypatch.setattr(small_pair, "training_counts", counts)
+    monkeypatch.setattr(small_mmi, "packed", lambda *args, **kwargs: None)
+    precision = small_bundle._precision("english", 296, 600, None, "paired")
+    expected = codec.pack(
+        fitted, 296, 600, gaussians=23, share=0.14, occupancy=stats[0], boundaries=stats[1]
+    )
+    for name in ("en", "zh", "tree"):
+        payload = small_bundle._acoustic(
+            name, original, fit, precision, gaussians=23, training=training
+        )
+        assert payload == expected and payload.startswith(b"GMC7")
+    assert observed == [None, small_mmi.ZH_MISSING, None]
+    assert "small_pair" not in small_bundle.MODULES
+    (training / "final.alimdl").write_bytes(b"stale")
+    with pytest.raises(ValueError, match="matching training"):
+        small_bundle._acoustic("en", original, fit, precision, training=training)

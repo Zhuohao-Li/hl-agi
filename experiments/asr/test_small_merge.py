@@ -109,7 +109,8 @@ def test_gaussian_budgets_are_specific_to_the_primary_model(tmp_path, monkeypatc
 
     targets = {}
 
-    def acoustic(name, *args, gaussians):
+    def acoustic(name, *args, gaussians, training):
+        assert training == small_bundle._sat_paths(name, False)[1]
         targets[name] = gaussians
         return b"model"
 

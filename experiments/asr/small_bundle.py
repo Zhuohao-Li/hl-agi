@@ -239,14 +239,15 @@ def _pack_syntax(
     (graph / "syntax.bin").write_bytes(table)
 
 
-_CODECS = ("relative", "centroid", "lattice", "wiener", "predictive", "e8")
+_LATTICE = ("lattice", "wiener", "paired")
+_CODECS = ("relative", "centroid", *_LATTICE, "predictive", "e8")
 
 
 def _precision(language, step, si_step, bits, codec):
     """Validate all quantizers before opening training assets."""
     if codec not in _CODECS:
         raise ValueError(f"Unknown {language} acoustic codec")
-    if codec in ("centroid", "lattice", "wiener"):
+    if codec in ("centroid", *_LATTICE):
         if bits is not None:
             raise ValueError(f"{codec.title()} coding uses its own log weight grid")
         if any(type(v) is not int or not 10 <= v <= 2000 for v in (step, si_step)):
@@ -273,7 +274,24 @@ def _precision(language, step, si_step, bits, codec):
     return codec, step, si_step or 2 * step, bits
 
 
-def _acoustic(name, sat, fit, precision, *, gaussians=None):
+def _pair_options(name, model, training):
+    from . import small_mmi, small_pair
+
+    # Only the original training tree has alignment archives. In particular,
+    # never infer the PDF numbers from a separately fitted recognizer.
+    if model != training:
+        small_mmi._check_origin(model, training)
+        for file in ("final.mdl", "final.alimdl"):
+            if (model / file).read_bytes() != (training / file).read_bytes():
+                raise ValueError("Paired coding requires matching training GMMs")
+    frames, edges = small_pair.training_counts(
+        training, BASE / "env/bin", missing=small_mmi.ZH_MISSING if name == "zh" else None
+    )
+    return {"share": 0.14, "occupancy": frames, "boundaries": edges}
+
+
+def _acoustic(name, sat, fit, precision, *, gaussians=None, training=None):
+    original = sat
     if fit is not None:
         from . import small_mmi
 
@@ -285,11 +303,12 @@ def _acoustic(name, sat, fit, precision, *, gaussians=None):
     if precision is None:
         return small_acoustic.pack(sat)
     codec, step, si_step, bits = precision
-    if codec in ("lattice", "wiener"):
+    if codec in _LATTICE:
         from . import small_lattice
 
+        options = _pair_options(name, original, training or original) if codec == "paired" else {}
         return small_lattice.pack(
-            sat, step, si_step, full_shrink=codec == "wiener", gaussians=gaussians
+            sat, step, si_step, full_shrink=codec == "wiener", gaussians=gaussians, **options
         )
     if codec == "centroid":
         from . import small_centroids
@@ -411,11 +430,9 @@ def build(
         ("english", english_gaussians, english_codec),
         ("mandarin", mandarin_gaussians, mandarin_codec),
     ):
-        if count is not None and (
-            type(count) is not int or count < 1 or codec not in ("lattice", "wiener")
-        ):
+        if count is not None and (type(count) is not int or count < 1 or codec not in _LATTICE):
             raise ValueError(
-                f"--{lang}-gaussians requires a positive count and a lattice or wiener codec"
+                f"--{lang}-gaussians requires a positive count and a lattice, wiener or paired codec"
             )
     settings = {
         "en": _precision(
@@ -442,7 +459,7 @@ def build(
         for name in small_run.ROOTS:
             if name == "tree" and single_zh:
                 continue
-            sat, _ = _sat_paths(name, clean460)
+            sat, training = _sat_paths(name, clean460)
             precision = settings["en" if name == "en" else "zh"]
             data = _acoustic(
                 name,
@@ -450,6 +467,7 @@ def build(
                 fits.get(name),
                 precision,
                 gaussians=budgets.get(name),
+                training=training,
             )
             (assets / "acoustic" / f"{name}.sat").write_bytes(data)
             if adapted:
@@ -594,7 +612,8 @@ if __name__ == "__main__":
             choices=_CODECS,
             default="relative",
             help=(
-                "Centroid, lattice and wiener require both steps. Wiener applies full shrinkage "
+                "Centroid, lattice, wiener and paired require both steps. "
+                "Paired uses the original training alignments. Wiener applies full shrinkage "
                 "to the lattice coefficients. Predictive and E8 use 15-bit weights. "
                 "E8 requires even steps."
             ),
