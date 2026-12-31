@@ -112,6 +112,7 @@ def test_compact_reranking_scores_match_both_original_splits():
             ("extra_search", 1884, 369, 9.7976),
             ("plus", 1888, 368, 9.7744),
             ("cap", 1881, 368, 9.7515),
+            ("cap_search", 1888, 368, 9.7725),
         ),
     )
 
