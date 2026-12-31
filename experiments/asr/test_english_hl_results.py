@@ -110,6 +110,8 @@ def test_compact_reranking_scores_match_both_original_splits():
             ("rbalanced", 1919, 364, 9.9855),
             ("rextra", 1892, 369, 9.8219),
             ("extra_search", 1884, 369, 9.7976),
+            ("plus", 1888, 368, 9.7744),
+            ("cap", 1881, 368, 9.7515),
         ),
     )
 
