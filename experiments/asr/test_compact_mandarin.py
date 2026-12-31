@@ -36,6 +36,9 @@ def test_development_baseline_uses_the_same_recordings_and_character_counts():
         ("fine_stride", 41, 160, 77, 9.5655),
         ("tiny", 48, 185, 73, 10.8583),
         ("tiny_wiener", 49, 187, 72, 10.9095),
+        ("merge55", 49, 183, 74, 10.7957),
+        ("merge55_coarse", 51, 184, 72, 10.8288),
+        ("merge575", 49, 180, 71, 10.6861),
     ],
 )
 def test_compact_mandarin_development_counts(key, validation, confirm, exact, mean):
