@@ -51,7 +51,7 @@ def _check_splits(data, sat, nj, tools):
         raise ValueError("Incomplete SAT training shards")
 
 
-def _check_alignments(source, tools, *, missing=None):
+def _alignment_frames(source, tools, *, missing=None):
     """Check every train key, including the lengths of any known SAT omissions."""
     missing = missing or {}
     data, sat = source / "data/train", source / "exp/sat"
@@ -94,6 +94,11 @@ def _check_alignments(source, tools, *, missing=None):
     for key, length in missing.items():
         if frames.pop(key, None) != length:
             raise ValueError("Changed or absent SAT exclusion")
+    return nj, frames
+
+
+def _check_alignments(source, tools, *, missing=None):
+    nj, frames = _alignment_frames(source, tools, missing=missing)
     return nj, len(frames), sum(frames.values())
 
 

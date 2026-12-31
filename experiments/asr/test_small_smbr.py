@@ -111,3 +111,143 @@ def test_reject_changed_training_text_before_state_risk_update(tmp_path):
     with pytest.raises(ValueError, match="clean-460"):
         smbr.prepare(tmp_path, source, work)
     assert not work.exists()
+
+
+def _search_shards(root, nj=2, *, omitted=()):
+    lengths = {f"u{j}": j + 10 for j in range(1, nj + 1)}
+    lengths["old"] = 25
+    _write(root / "den/num_jobs", str(nj))
+    for j in range(1, nj + 1):
+        subset = f"split{nj}/{j}"
+        keys = [f"u{j}"] + (["old"] if j == nj else [])
+        _write(root / f"train/{subset}/feats.scp", "".join(f"{k} feat\n" for k in keys))
+        _write(root / f"den/lat.{j}.gz", "lattice")
+        command = (
+            "# gmm-latgen-faster --beam=10 --lattice-beam=6 --acoustic-scale=0.08 "
+            f"--max-active=2500 exp/sat/final.mdl den/dengraph/HCLG.fst ark:exp/sat/trans.{j} "
+            f"scp:train/{subset}/feats.scp"
+        )
+        rows = [
+            f"Not producing output for utterance {k} since no final-state"
+            if k in omitted
+            else f"Log-like per frame for utterance {k} is -4 over {lengths[k]} frames."
+            for k in keys
+        ]
+        bad = len(set(keys).intersection(omitted))
+        _log(
+            root / f"den/log/decode_den.{j}.log",
+            "\n".join([command, *rows, f"Done {len(keys) - bad} utterances, failed for {bad}"]),
+        )
+    before = {
+        "jobs": nj,
+        "aligned": nj + 1,
+        "used": nj,
+        "frames": sum(lengths.values()) - 25,
+        "failed": ["old"],
+        "updates": 4,
+    }
+    return root / "den", root / "train", before, lengths
+
+
+@pytest.mark.parametrize("nj, omit", [(9, ()), (11, ("old",))])
+def test_refresh_recovers_only_previously_failed_training_paths(tmp_path, nj, omit):
+    den, train, before, lengths = _search_shards(tmp_path, nj, omitted=omit)
+    counts, recovered = smbr._refreshed_counts(den, train, before, lengths)
+    assert counts["used"] == nj + int(not omit)
+    assert counts["frames"] == before["frames"] + (0 if omit else 25)
+    assert counts["failed"] == list(omit)
+    assert recovered == ([] if omit else ["old"])
+
+
+def test_refresh_rejects_new_search_loss_even_when_total_coverage_is_unchanged(tmp_path):
+    args = _search_shards(tmp_path, omitted={"u2"})
+    with pytest.raises(ValueError, match="lost training"):
+        smbr._refreshed_counts(*args)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("--beam=10", "--beam=8"),
+        ("--lattice-beam=6", "--lattice-beam=5"),
+        ("--acoustic-scale=0.08", "--acoustic-scale=0.1"),
+        ("--max-active=2500", "--max-active=1250"),
+        ("exp/sat/final.mdl", "other.mdl"),
+        ("trans.2", "trans.1"),
+        ("dengraph/HCLG.fst", "graph_direct/HCLG.fst"),
+        ("split2/2", "split2/1"),
+        ("over 12 frames", "over 13 frames"),
+        ("code 0", "code 1"),
+    ],
+)
+def test_refresh_rejects_input_or_frame_drift(tmp_path, old, new):
+    args = _search_shards(tmp_path)
+    path = tmp_path / "den/log/decode_den.2.log"
+    path.write_text(path.read_text().replace(old, new))
+    with pytest.raises(ValueError):
+        smbr._refreshed_counts(*args)
+
+
+def test_refresh_rejects_other_gmm_or_transcript(tmp_path, monkeypatch):
+    from experiments.asr import kaldi_clean_fit as clean
+
+    source, work = tmp_path / "boost", tmp_path / "risk"
+    _write(source / "exp/sat/.complete", clean.COMBINED)
+    for root in [source / "data/train", work / "train"]:
+        for folder in [root, root / "split1/1"]:
+            for name in ("text", "feats.scp", "utt2spk", "cmvn.scp", "spk2utt"):
+                _write(folder / name, "utt train\n")
+    with pytest.raises(ValueError, match="partition"):
+        smbr._refresh_inputs(tmp_path, source, work, 1)
+    monkeypatch.setattr(clean, "TRAIN_TEXT", smbr.hashlib.sha256(b"utt train\n").hexdigest())
+    _write(work / "exp/sat/final.mdl", "changed")
+    monkeypatch.setattr(smbr.small_mmi, "_binary", lambda *args: b"model")
+    with pytest.raises(ValueError, match="full-precision"):
+        smbr._refresh_inputs(tmp_path, source, work, 1)
+    _write(work / "train/split1/1/feats.scp", "utt test\n")
+    with pytest.raises(ValueError, match="training input"):
+        smbr._refresh_inputs(tmp_path, source, work, 1)
+
+
+def test_refresh_reuses_graph_and_records_recovery(tmp_path, monkeypatch):
+    import json
+
+    source, work = tmp_path / "boost", tmp_path / "risk"
+    old = source / "exp/mmi/den"
+    for name in ["dengraph/HCLG.fst", "lang/G.fst", "lang/words.txt", "lang/phones.txt"]:
+        _write(old / name, name)
+    _write(work / "exp/sat/final.mdl", "bMMI4")
+    _write(work / "train/text", "u train\n")
+    den, _, before, lengths = _search_shards(work, 11)
+    monkeypatch.setattr(smbr, "_refresh_inputs", lambda *args: lengths)
+
+    def run(args, *, cwd, check):
+        assert cwd == work and check
+        assert args[0] == "steps/make_denlats.sh"
+        assert args[2] == "run.pl --max-jobs-run 2"
+        assert args[3:5] == ["--nj", "11"]
+        assert (den / "dengraph/HCLG.fst").read_text() == "dengraph/HCLG.fst"
+        assert not (den / "dengraph/HCLG.fst").samefile(old / "dengraph/HCLG.fst")
+        smbr.shutil.copytree(old / "lang", den / "lang")
+
+    monkeypatch.setattr(smbr.subprocess, "run", run)
+    result = smbr._refresh(tmp_path, source, work, 2, before)
+    report = json.loads((den / "coverage.json").read_text())
+    assert report["before"] == before and report["after"] == result
+    assert report["recovered"] == {"old": 25}
+    assert report["model_sha256"] == smbr.hashlib.sha256(b"bMMI4").hexdigest()
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_refresh_is_opt_in(monkeypatch, refresh):
+    import sys
+
+    argv = ["small_smbr", "source", "work"] + (["--refresh-denominator"] if refresh else [])
+
+    def fake_fit(base, source, work, jobs, *, refresh_denominator):
+        assert refresh_denominator is refresh
+        return b"model"
+
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(smbr, "fit", fake_fit)
+    smbr.main()

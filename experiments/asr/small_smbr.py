@@ -1,13 +1,17 @@
 """One state-level minimum Bayes risk pass on a completed English bMMI run.
 
 python -m experiments.asr.small_smbr runs/hl-mmi/en runs/hl-smbr/en --jobs 4
+Add --refresh-denominator to generate new competing paths using the fourth bMMI update.
 """
 
 import argparse
+import hashlib
+import json
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from experiments.asr import kaldi_setup, small_mmi
 from experiments.asr import small_mmi_audit as checks
@@ -26,8 +30,8 @@ def recipe(text):
     return text
 
 
-def prepare(base, source, work):
-    """Reuse the exact training streams and denominator lattices, writing only to work."""
+def prepare(base, source, work, *, refresh_jobs=None):
+    """Reuse the training streams and optionally refresh the lattices in a new workspace."""
     source, work = source.resolve(strict=True), work.resolve()
     if work.is_relative_to(source):
         raise ValueError("Use a fresh sMBR workspace outside the bMMI run")
@@ -59,8 +63,138 @@ def prepare(base, source, work):
         shutil.copytree(mmi / name, work / name)
     # Preserve the training speaker-to-transform mapping when jobs is below nj.
     (work / f"train/split{nj}").touch()
+    if refresh_jobs is not None:
+        return _refresh(base, source, work, refresh_jobs, previous)
     (work / "den").symlink_to(mmi / "den", target_is_directory=True)
     return previous
+
+
+def _refresh_inputs(base, source, work, nj):
+    """Tie the new search to the unquantized fourth update and the exact SAT inputs."""
+    from . import kaldi_clean_fit, kaldi_rank_sample
+
+    train = source / "data/train"
+    sat, mmi = source / "exp/sat", source / "exp/mmi"
+    expected = {
+        kaldi_rank_sample.TRAIN100: "4e671c34a2a2acae343467a918b5c290a062f9d1c5a2cb3ca5bea05908c6fa55",
+        kaldi_clean_fit.COMBINED: kaldi_clean_fit.TRAIN_TEXT,
+    }
+    stamp = (sat / ".complete").read_text().strip()
+    if hashlib.sha256((train / "text").read_bytes()).hexdigest() != expected.get(stamp):
+        raise ValueError("Unrecognized English training partition")
+    for folder in [".", *(f"split{nj}/{j}" for j in range(1, nj + 1))]:
+        for name in ("text", "feats.scp", "cmvn.scp", "utt2spk", "spk2utt"):
+            if (train / folder / name).read_bytes() != (
+                work / "train" / folder / name
+            ).read_bytes():
+                raise ValueError(f"Changed bMMI training input {folder}/{name}")
+    with TemporaryDirectory(dir=work) as tmp:
+        model = small_mmi._binary(base, sat, mmi, Path(tmp) / "model.mdl")
+    if model != (work / "exp/sat/final.mdl").read_bytes():
+        raise ValueError("Expected full-precision bMMI4 model")
+    shards, lengths = small_mmi._alignment_frames(source, base / "env/bin")
+    if shards != nj:
+        raise ValueError("Changed training shard count")
+    return {key.decode(): n for key, n in lengths.items()}
+
+
+def _refreshed_counts(den, train, previous, lengths):
+    """A wider search may recover prior failures but must not lose any training path."""
+    nj = previous["jobs"]
+    if int((den / "num_jobs").read_text()) != nj:
+        raise ValueError("Changed denominator job count")
+    failed, frames = set(), 0
+    remaining = set(lengths)
+    for j in range(1, nj + 1):
+        keys = checks._keys(train / f"split{nj}/{j}/feats.scp")
+        if not keys <= remaining or not (den / f"lat.{j}.gz").stat().st_size:
+            raise ValueError(f"Invalid refreshed denominator shard {j}")
+        remaining -= keys
+        path = den / f"log/decode_den.{j}.log"
+        omitted, n = checks._denominator(path, keys)
+        text = path.read_text()
+        flags = {
+            "--beam=10",
+            "--lattice-beam=6",
+            "--acoustic-scale=0.08",
+            "--max-active=2500",
+            "exp/sat/final.mdl",
+            f"ark:exp/sat/trans.{j}",
+            f"scp:train/split{nj}/{j}/feats.scp",
+        }
+        command = set(text.splitlines()[0].split())
+        if not flags <= command or not any(s.endswith("/dengraph/HCLG.fst") for s in command):
+            raise ValueError(f"Unexpected denominator search settings in shard {j}")
+        rows = re.findall(
+            r"Log-like per frame for utterance (\S+) is \S+ over (\d+) frames\.", text
+        )
+        if any(lengths[key] != int(count) for key, count in rows):
+            raise ValueError(f"Changed denominator frame count in shard {j}")
+        failed.update(omitted)
+        frames += n
+    old = set(previous["failed"])
+    if remaining or len(lengths) != previous["aligned"] or not failed <= old <= lengths.keys():
+        raise ValueError("Refreshed search lost training coverage")
+    recovered = sorted(old - failed)
+    if frames != previous["frames"] + sum(lengths[k] for k in recovered):
+        raise ValueError("Unexpected denominator frame change")
+    counts = {
+        "jobs": nj,
+        "aligned": len(lengths),
+        "used": len(lengths) - len(failed),
+        "frames": frames,
+        "failed": sorted(failed),
+    }
+    return counts, recovered
+
+
+def _refresh(base, source, work, jobs, previous):
+    """Preserve the training unigram graph while widening only its acoustic search."""
+    nj = previous["jobs"]
+    lengths = _refresh_inputs(base, source, work, nj)
+    old, den = source / "exp/mmi/den", work / "den"
+    # make_denlats.sh reuses a newer HCLG. Copy it after the model, without preserving mtime.
+    graph = "dengraph/HCLG.fst"
+    if not (old / graph).stat().st_size:
+        raise ValueError("Empty bMMI training graph")
+    (den / "dengraph").mkdir(parents=True)
+    shutil.copyfile(old / graph, den / graph)
+    search = ["--beam", "10", "--lattice-beam", "6", "--max-active", "2500", "--acwt", "0.08"]
+    subprocess.run(
+        [
+            "steps/make_denlats.sh",
+            "--cmd",
+            f"run.pl --max-jobs-run {jobs}",
+            "--nj",
+            str(nj),
+            "--num-threads",
+            "1",
+            "--transform-dir",
+            "exp/sat",
+            *search,
+            "train",
+            "lang",
+            "exp/sat",
+            "den",
+        ],
+        cwd=work,
+        check=True,
+    )
+    for name in (graph, "lang/G.fst", "lang/words.txt", "lang/phones.txt"):
+        if (den / name).read_bytes() != (old / name).read_bytes():
+            raise ValueError(f"Changed denominator graph input {name}")
+    counts, recovered = _refreshed_counts(den, work / "train", previous, lengths)
+    report = {
+        "before": previous,
+        "after": counts,
+        "recovered": {key: lengths[key] for key in recovered},
+        "text_sha256": hashlib.sha256((work / "train/text").read_bytes()).hexdigest(),
+        "model_sha256": hashlib.sha256((work / "exp/sat/final.mdl").read_bytes()).hexdigest(),
+        "graph_sha256": hashlib.sha256((den / graph).read_bytes()).hexdigest(),
+    }
+    (den / "coverage.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("Recovered training paths", report["recovered"], flush=True)
+    return counts
 
 
 def _accumulator(path, used, failed, frames):
@@ -117,10 +251,10 @@ def audit(work):
     }
 
 
-def fit(base, source, work, jobs):
+def fit(base, source, work, jobs, *, refresh_denominator=False):
     if type(jobs) is not int or jobs < 1:
         raise ValueError("Expected positive parallel job count")
-    previous = prepare(base, source, work)
+    previous = prepare(base, source, work, refresh_jobs=jobs if refresh_denominator else None)
     text = recipe((work / "steps/train_smbr.sh").read_text())
     (work / "train_smbr.sh").write_text(text)
     subprocess.run(
@@ -150,7 +284,7 @@ def fit(base, source, work, jobs):
     )
     counts = audit(work)
     if counts != {**previous, "updates": 1}:
-        raise ValueError("sMBR and bMMI training coverage differ")
+        raise ValueError("sMBR and denominator training coverage differ")
     print("sMBR training coverage", counts, flush=True)
     shutil.copyfile(work / "exp/sat/.complete", work / "exp/smbr/.complete")
     # Make the standard SAT exporter read this run's single sMBR model.
@@ -163,8 +297,19 @@ def main():
     parser.add_argument("source", type=Path, help="Completed four-pass English bMMI directory")
     parser.add_argument("work", type=Path, help="New sMBR training directory")
     parser.add_argument("--jobs", type=int, default=4, help="Maximum concurrent training jobs")
+    parser.add_argument(
+        "--refresh-denominator",
+        action="store_true",
+        help="Re-decode the training unigram graph with the full-precision bMMI4 GMM",
+    )
     args = parser.parse_args()
-    data = fit(kaldi_setup.BASE, args.source, args.work, args.jobs)
+    data = fit(
+        kaldi_setup.BASE,
+        args.source,
+        args.work,
+        args.jobs,
+        refresh_denominator=args.refresh_denominator,
+    )
     print(args.work / "en.sat", len(data), "bytes")
 
 
