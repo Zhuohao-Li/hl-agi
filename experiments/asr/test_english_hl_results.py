@@ -148,6 +148,30 @@ def test_english_graph_interpolation_uses_matched_development_recordings():
         assert (sum(d > 0 for d in gains), sum(d < 0 for d in gains)) == (better, worse)
 
 
+def test_english_acoustic_comparison_matches_independent_reranking_controls():
+    with Path(__file__).with_name("english-hl-acoustic.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    with Path(__file__).with_name("english-hl-compact.csv").open() as f:
+        original = list(csv.DictReader(f))
+    for before, after in zip(original, rows, strict=True):
+        for key in ("split", "id", "reference", "mid23"):
+            assert before[key] == after[key]
+        assert before["extra_search"] == after["extra100"]
+    _check_scores(rows, (("wide50", 1542, 439, 7.9621), ("wide100", 1881, 366, 9.8348)))
+    for old, new, probe, select, improved, regressed in (
+        ("mid23", "wide50", 629, 913, 22, 13),
+        ("extra100", "wide100", 748, 1133, 17, 15),
+    ):
+        errors, readers = Counter(), Counter()
+        for row in rows:
+            errors[row["split"]] += int(row[new])
+            readers[row["id"].split("-")[0]] += int(row[old]) - int(row[new])
+        assert dict(errors) == {"probe": probe, "select": select}
+        assert len(readers) == 40
+        assert sum(v > 0 for v in readers.values()) == improved
+        assert sum(v < 0 for v in readers.values()) == regressed
+
+
 def test_selection_compares_the_same_policies_on_other_recordings():
     with Path(__file__).with_name("english-hl-basis.csv").open() as f:
         probe = list(csv.DictReader(f))
