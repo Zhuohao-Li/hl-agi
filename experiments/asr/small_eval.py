@@ -320,11 +320,14 @@ def _search(
                 kaldi_refresh.link(feature_cache, work / "per-wav")
             elif not feature_cache.samefile(work / "per-wav"):
                 raise ValueError("Wrong independent feature cache")
+        marker = base.parent / ".ready"
+        embedded = marker.is_file() and "native" in marker.read_text().split()[1:]
         data = kaldi_independent.prepare(
             data,
             work / "per-wav",
             models["primary"] / "conf/mfcc.conf",
             pitch_config=models["primary"] / "conf/pitch.conf" if lang == "zh" else None,
+            native=base.parent / "native" if embedded else None,
             reuse=stage == "score" or first_pass is not None or feature_cache is not None,
         )
     if sessions:
@@ -444,6 +447,8 @@ def _release(app, base, lang, sessions, blend):
         raise ValueError("Wrong package or language in evaluation workspace")
     with ZipFile(app) as archive:
         names = set(archive.namelist())
+        if any(name.startswith("native/") for name in names) != ("native" in flags):
+            raise ValueError("Inconsistent native speech tools")
         sealed = "experiments/asr/small_assets.py" in names
         single = "zh_graph/single" in names
         if lang == "zh" and (

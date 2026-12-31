@@ -334,13 +334,18 @@ def test_individual_features_require_isolated_audio(tmp_path, monkeypatch, langu
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])
-def test_individual_features_must_match_in_all_stages(tmp_path, monkeypatch, language):
+@pytest.mark.parametrize("embedded", [False, True])
+def test_individual_features_must_match_in_all_stages(tmp_path, monkeypatch, language, embedded):
     from experiments.asr import kaldi_independent
 
     base, lang, split, old = setup(tmp_path, language, monkeypatch)
     calls = []
 
-    def extract(data, target, config, *, pitch_config, reuse):
+    if embedded:
+        (base.parent / ".ready").write_text("package en zh native assets=example\n")
+
+    def extract(data, target, config, *, pitch_config, reuse, native):
+        assert native == (base.parent / "native" if embedded else None)
         assert data == bench.BASE / lang / "data" / split
         assert config == base / bench.PRIMARY[lang] / "conf/mfcc.conf"
         assert pitch_config == (config.with_name("pitch.conf") if language == "zh" else None)

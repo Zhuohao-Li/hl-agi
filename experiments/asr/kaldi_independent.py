@@ -52,11 +52,27 @@ def _inputs(data):
     return wavs, utt, spk
 
 
-def _digest(wavs, config, pitch_config=None):
+def _digest(wavs, config, pitch_config=None, *, native=None):
     result = hashlib.sha256(config.read_bytes())
     if pitch_config is not None:
         pitch = hashlib.sha256(pitch_config.read_bytes()).digest()
         result = hashlib.sha256(b"MFCC+pitch\0" + result.digest() + pitch)
+    if native is not None:
+        from . import small_native
+
+        # A different build of the same tool can round feature values differently.
+        # A cache made by an external Kaldi must not stand in for this executable.
+        result.update(b"\0native\0")
+        program = native / small_native.BIN
+        for file in (program, native / small_native.LIB):
+            if file.resolve() != file:
+                raise ValueError("Linked native speech binary")
+            with file.open("rb") as stream:
+                result.update(hashlib.file_digest(stream, "sha256").digest())
+        for name in small_native.COMMANDS:
+            link = program.parent / name
+            if not link.is_symlink() or link.readlink() != Path(program.name):
+                raise ValueError(f"Unexpected native command {name}")
     for key in sorted(wavs):
         result.update(key.encode() + b"\0")
         with Path(wavs[key]).open("rb") as stream:
@@ -92,7 +108,7 @@ def verify(folder):
                 raise ValueError(f"Invalid or nonlocal {name} archive offset")
 
 
-def prepare(data, target, config, *, pitch_config=None, reuse=False):
+def prepare(data, target, config, *, pitch_config=None, reuse=False, native=None):
     """Preserve anonymized IDs. Never import annotations or existing features."""
     if not reuse and (target.exists() or target.is_symlink()):
         raise FileExistsError(target)
@@ -103,7 +119,11 @@ def prepare(data, target, config, *, pitch_config=None, reuse=False):
     config = config.resolve(strict=True)
     if pitch_config is not None:
         pitch_config = pitch_config.resolve(strict=True)
-    digest = _digest(wavs, config, pitch_config)
+    if native is not None:
+        native = Path(native).resolve(strict=True)
+    digest = _digest(wavs, config, pitch_config, native=native)
+    binaries = native / "bin" if native is not None else BIN
+    env = {**ENV, "PATH": str(binaries)}
     tables = {"wav.scp": wavs, "utt2spk": utt, "spk2utt": spk}
     if reuse:
         if (target / "source.sha256").read_text().strip() != digest or any(
@@ -119,12 +139,12 @@ def prepare(data, target, config, *, pitch_config=None, reuse=False):
 
         def run(tool, *args, stdin=b"", stdout=subprocess.DEVNULL):
             return subprocess.run(
-                [BIN / tool, *args],
+                [binaries / tool, *args],
                 input=stdin,
                 stdout=stdout,
                 stderr=subprocess.PIPE,
                 cwd=work,
-                env=ENV,
+                env=env,
                 check=True,
             )
 
@@ -187,7 +207,7 @@ def prepare(data, target, config, *, pitch_config=None, reuse=False):
             ):
                 raise ValueError(f"Incomplete or malformed {name} archive")
             _write(scp, {key: target / value for key, value in rows.items()})
-        if _digest(wavs, config, pitch_config) != digest:
+        if _digest(wavs, config, pitch_config, native=native) != digest:
             raise ValueError("Inputs changed while extracting features")
         (work / "source.sha256").write_text(digest + "\n")
         (work / "archives.sha256").write_text(_archives(work) + "\n")

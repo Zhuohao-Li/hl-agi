@@ -88,7 +88,8 @@ def prepare(app, work, langs, bin_dir, jobs=1):
             stream.seek(0)
             key = hashlib.file_digest(stream, "sha256").hexdigest()
             members = archive.namelist()
-            if any(name.startswith("native/") for name in members):
+            embedded = any(name.startswith("native/") for name in members)
+            if embedded:
                 from . import small_native
 
                 if bin_dir is not None:
@@ -124,6 +125,8 @@ def prepare(app, work, langs, bin_dir, jobs=1):
             codec = small_en if lang == "en" else small_zh
             codec.unpack(seeds / f"{lang}_lm", work / "kaldi" / ROOTS[lang], bin_dir)
     flags = ["single-zh"] if single else []
+    if embedded:
+        flags.append("native")
     metadata = [key, *langs, *flags]
     fingerprint, _ = small_assets.inspect(work, metadata)
     (work / ".ready").write_text(" ".join([*metadata, fingerprint]) + "\n")

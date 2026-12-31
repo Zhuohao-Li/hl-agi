@@ -158,3 +158,24 @@ def test_guard_native_program_inputs(inputs):
             partial.writestr(path, b"data")
     with pytest.raises(ValueError, match="Rebuild"):
         small_native_pack.pack(app, tools, output, 10_000_000)
+
+
+def test_native_feature_digest_binds_extractor_library_and_links(inputs):
+    from experiments.asr import kaldi_independent as features
+
+    _, tools, _ = inputs
+    config = tools.parent / "mfcc.conf"
+    config.write_text("--sample-frequency=16000\n")
+    host = features._digest({}, config)
+    initial = features._digest({}, config, native=tools)
+    assert host != initial
+    (tools / native.LIB).write_bytes(b"changed library")
+    second = features._digest({}, config, native=tools)
+    assert second != initial
+    (tools / native.BIN).write_bytes(b"changed extractor")
+    assert second != features._digest({}, config, native=tools)
+    link = tools / "bin/compute-mfcc-feats"
+    link.unlink()
+    link.symlink_to("../other")
+    with pytest.raises(ValueError, match="compute-mfcc-feats"):
+        features._digest({}, config, native=tools)
