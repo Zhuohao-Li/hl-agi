@@ -157,10 +157,18 @@ def test_english_acoustic_comparison_matches_independent_reranking_controls():
         for key in ("split", "id", "reference", "mid23"):
             assert before[key] == after[key]
         assert before["extra_search"] == after["extra100"]
-    _check_scores(rows, (("wide50", 1542, 439, 7.9621), ("wide100", 1881, 366, 9.8348)))
+    _check_scores(
+        rows,
+        (
+            ("wide50", 1542, 439, 7.9621),
+            ("wide100", 1881, 366, 9.8348),
+            ("wide27", 1555, 434, 8.0806),
+        ),
+    )
     for old, new, probe, select, improved, regressed in (
         ("mid23", "wide50", 629, 913, 22, 13),
         ("extra100", "wide100", 748, 1133, 17, 15),
+        ("wide50", "wide27", 636, 919, 11, 18),
     ):
         errors, readers = Counter(), Counter()
         for row in rows:
