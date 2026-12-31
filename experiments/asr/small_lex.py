@@ -271,16 +271,23 @@ def unpack(source, root, *, bin_dir=None):
     seed = (graph / "G.fst").read_bytes()
     if seed.startswith(small_graph_compact.SHARED):
         guide = None
+        interpolate = False
         if (source / "guide").is_file():
             from .kaldi_tiny import Tiny
 
+            mode = (source / "guide").read_bytes()
+            if mode not in (b"", b"mix1"):
+                raise ValueError("Unknown English first-pass guide")
+            interpolate = mode == b"mix1"
             labels = "".join(f"{w} {i}\n" for w, i in words.items()).encode()
             guide = Tiny(
                 (source / "tri.bin").read_bytes(),
                 (source / "special.bin").read_bytes(),
                 labels,
             )
-        seed = small_graph_compact.from_lm(seed, path, words["#0"], guide=guide)
+        seed = small_graph_compact.from_lm(
+            seed, path, words["#0"], guide=guide, interpolate=interpolate
+        )
     grammar = _grammar(seed, start, costs)
     if (source / PAIRS).is_file():
         from . import small_context

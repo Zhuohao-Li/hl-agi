@@ -175,9 +175,14 @@ def _rows(states, address, phrases, history, eos, disambig):
     return count, final, fresh, labels, cost
 
 
-def _guide(root, second, third, prior, eos, disambig):
+def _guide(root, second, third, prior, eos, disambig, *, blend_bos=None):
     """Reuse class statistics to protect paths through pruned histories."""
     _, _, active, words, cost = root
+    if blend_bos is not None:
+        # Save the unmodified unigrams for missing bigram continuations.
+        base = np.zeros(len(prior.group), dtype="f4")
+        base[words] = cost
+        base[eos] = root[1][0]
     common = prior.rank[words] > 0
     # Blend the continuation prior with word frequency for common words.
     cost[common] = (cost[common] - prior.unigram[words[common]]) / 2
@@ -189,13 +194,20 @@ def _guide(root, second, third, prior, eos, disambig):
     estimate = 3.25 - prior.pair[classes, prior.group[eos]]
     np.minimum(final, estimate.clip(min=0.125), out=final)
 
+    if blend_bos is not None:
+        from . import small_graph_mix
+
+        histories = np.r_[blend_bos, words[active]].astype("i4")
+        small_graph_mix.adjust(second, third, prior, base, histories, disambig)
+        return
+
     # A deleted continuation also pays #0, sometimes twice. Retain most
     # of the penalty while giving the acoustic match more room in the beam.
     for _, _, _, labels, costs in (second, third):
         costs[labels == disambig] *= 0.75
 
 
-def from_lm(seed, path, disambig, *, guide=None):
+def from_lm(seed, path, disambig, *, guide=None, interpolate=False):
     """Make the first-pass trigram from an unexpanded ConstArpa four-gram."""
     from . import small_en
 
@@ -236,7 +248,11 @@ def from_lm(seed, path, disambig, *, guide=None):
     tri = (np.cumsum(active, dtype="i4")[tri[0]] - 1, *tri[1:])
     second = _rows(states, uni, bi, keep, eos, disambig)
     third = _rows(states, bigram[active], tri, np.zeros(len(tri[0]), bool), eos, disambig)
-    if guide is not None:
+    if interpolate:
+        if guide is None:
+            raise ValueError("Missing class table for interpolated grammar")
+        _guide(root, second, third, guide, eos, disambig, blend_bos=bos)
+    elif guide is not None:
         _guide(root, second, third, guide, eos, disambig)
     count, final, fresh, labels, cost = (
         np.concatenate(x) for x in zip(root, second, third, strict=True)

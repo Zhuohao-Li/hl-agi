@@ -28,6 +28,7 @@ MODULES = (
     "small_graph",
     "small_graph_compact",
     "small_graph_en",
+    "small_graph_mix",
     "small_graph_predict",
     "small_graph_storage",
     "small_graph_zh",
@@ -60,6 +61,8 @@ def _runtime_modules(assets, *, joint=False, encoded=None):
     # The zipapp has no causal command. Keep the registration order deterministic.
     omit = {"kaldi_causal"}
     graph = assets / "en_graph"
+    if prefix(graph / "guide") != b"mix1":
+        omit.add("small_graph_mix")
     for name, tag, module in (
         (small_lex.NAME, b"LSX2", "small_lex_joint"),
         ("tri.bin", b"TCS1", "small_symbol"),
@@ -348,6 +351,7 @@ def build(
     english_entropy=False,
     english_grammar=None,
     english_guide=False,
+    english_interpolate=False,
     english_predictive=False,
     english_half_nat=False,
     english_implicit=False,
@@ -393,8 +397,13 @@ def build(
         raise ValueError("--sparse-zh uses full training text, omit --news-stride")
     if english_curvature and not adapted:
         raise ValueError("--english-curvature requires speaker bases")
-    if english_guide and (english_grammar != "shared" or english_class_lm is None):
-        raise ValueError("--english-guide requires --english-grammar shared and --english-class-lm")
+    if english_guide and english_interpolate:
+        raise ValueError("Use only one English first-pass guide")
+    if (english_guide or english_interpolate) and (
+        english_grammar != "shared" or english_class_lm is None
+    ):
+        option = "--english-interpolate" if english_interpolate else "--english-guide"
+        raise ValueError(f"{option} requires --english-grammar shared and --english-class-lm")
     if english_grammar == "shared":
         if lexicon is None:
             raise ValueError("Shared grammar requires --lexicon")
@@ -490,8 +499,8 @@ def build(
                 {"english_grammar": english_grammar} if lang == "en" and english_grammar else {}
             )
             small_graph.pack(root, assets / f"{lang}_graph", **options)
-            if lang == "en" and english_guide:
-                (assets / "en_graph/guide").touch()
+            if lang == "en" and (english_guide or english_interpolate):
+                (assets / "en_graph/guide").write_bytes(b"mix1" if english_interpolate else b"")
             if lang == "zh" and single_zh:
                 (assets / "zh_graph/single").touch()
             if lang == "zh" and refine_zh:
@@ -649,10 +658,16 @@ if __name__ == "__main__":
             type=int,
             help="Merge components in the primary SAT and alignment models before lattice coding",
         )
-    parser.add_argument(
+    guide = parser.add_mutually_exclusive_group()
+    guide.add_argument(
         "--english-guide",
         action="store_true",
         help="Reuse word classes during first-pass English search",
+    )
+    guide.add_argument(
+        "--english-interpolate",
+        action="store_true",
+        help="Mix explicit English trigrams with shorter histories and existing word classes",
     )
     parser.add_argument(
         "--english-grammar",
@@ -736,6 +751,7 @@ if __name__ == "__main__":
         english_entropy=args.english_entropy,
         english_grammar=args.english_grammar,
         english_guide=args.english_guide,
+        english_interpolate=args.english_interpolate,
         english_predictive=args.english_predictive,
         english_half_nat=args.english_half_nat,
         english_implicit=args.english_implicit,
