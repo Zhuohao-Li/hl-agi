@@ -61,6 +61,66 @@ def test_one_explicit_speaker_per_batch(tmp_path, monkeypatch, capfd, lang):
     assert all(not root.exists() for root in decoded)
 
 
+@pytest.mark.parametrize("lang", ["en", "zh"])
+@pytest.mark.parametrize("prepared", [True, False])
+def test_history_only_returns_the_new_utterance(tmp_path, monkeypatch, capfd, lang, prepared):
+    app = tmp_path / "compact.pyz"
+    with ZipFile(app, "w"):
+        pass
+    work = tmp_path / "ready"
+    clips = [_wav(tmp_path / name) for name in ("first.wav", "past | 2.wav", "new.wav")]
+
+    def prepare(app, dest, langs, *_):
+        assert langs == [lang]
+        dest.mkdir()
+        (dest / ".ready").write_text(f"{small_run._key(app)} {lang}\n")
+
+    def batch(language, wavs, *, lm, **_):
+        assert language == lang
+        assert list(wavs) == clips
+        assert lm == ("compact" if lang == "en" else "charlm")
+        return ["earlier", "recent", "current"]
+
+    def isolated(language, wav, *, lm, **_):
+        assert language == lang and wav == clips[-1]
+        assert lm == ("compact" if lang == "en" else "blend")
+        return "alone"
+
+    monkeypatch.setattr(small_run, "prepare", prepare)
+    monkeypatch.setattr(kaldi_listen, "transcribe_batch", batch)
+    monkeypatch.setattr(kaldi_listen, "transcribe", isolated)
+    args = [app, "listen", lang, clips[-1]]
+    if prepared:
+        prepare(app, work, [lang])
+        args.extend(["--work", work])
+    monkeypatch.setattr(sys, "argv", list(map(str, [*args, "--history", *clips[:-1]])))
+    small_run.main()
+    assert capfd.readouterr().out == "current\n"
+    monkeypatch.setattr(sys, "argv", list(map(str, args)))
+    small_run.main()
+    assert capfd.readouterr().out == "alone\n"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["a.wav", "b.wav", "--history", "past.wav"],
+        ["a.wav", "--same-speaker", "--history", "past.wav"],
+        ["a.wav", "--history"],
+    ],
+)
+def test_bad_history_never_prepares_a_graph(tmp_path, monkeypatch, args):
+    app = tmp_path / "compact.pyz"
+    with ZipFile(app, "w"):
+        pass
+    monkeypatch.setattr(sys, "argv", [str(app), "listen", "en", *args])
+    monkeypatch.setattr(small_run, "prepare", lambda *_: pytest.fail("unexpected graph build"))
+    monkeypatch.setattr(kaldi_listen, "_validate", lambda *_: pytest.fail("unexpected WAV"))
+    with pytest.raises(SystemExit) as exc:
+        small_run.main()
+    assert exc.value.code == 2
+
+
 def test_batch_validates_all_inputs_and_outputs(tmp_path, monkeypatch):
     first = _wav(tmp_path / "one.wav")
     second = _wav(tmp_path / "two.wav")

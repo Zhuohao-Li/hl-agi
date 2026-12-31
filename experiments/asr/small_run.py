@@ -171,7 +171,7 @@ def prepare(app, work, langs, bin_dir, jobs=1):
     (work / ".ready").write_text(" ".join([*metadata, fingerprint]) + "\n")
 
 
-def listen(app, work, lang, wavs, *, same_speaker=False):
+def listen(app, work, lang, wavs, *, same_speaker=False, history=()):
     from . import kaldi_listen
 
     key, *langs = (work / ".ready").read_text().split()
@@ -182,6 +182,11 @@ def listen(app, work, lang, wavs, *, same_speaker=False):
 
         small_native.check_commands(work.resolve() / "native")
     lm, system = ("compact", "deep") if lang == "en" else ("blend", "context")
+    if history:
+        if same_speaker or len(wavs) != 1:
+            raise ValueError("History requires exactly one current WAV")
+        same_speaker = True
+        wavs = [*history, *wavs]
     if lang == "zh" and ("single-zh" in langs or (same_speaker and len(wavs) > 1)):
         lm = "charlm"
     if same_speaker:
@@ -189,7 +194,7 @@ def listen(app, work, lang, wavs, *, same_speaker=False):
             texts = kaldi_listen.transcribe_batch(
                 lang, wavs, base=work / "kaldi", system=system, lm=lm
             )
-        print(*texts, sep="\n", flush=True)
+        print(*texts[len(history) :], sep="\n", flush=True)
         return
     for wav in wavs:
         with kaldi_listen.diagnostics():
@@ -211,10 +216,19 @@ def main():
     decode.add_argument("lang", choices=LANGUAGES)
     decode.add_argument("wav", type=Path, nargs="+")
     decode.add_argument("--work", type=Path, help="Reuse a prepared workspace")
-    decode.add_argument(
+    speaker = decode.add_mutually_exclusive_group()
+    speaker.add_argument(
         "--same-speaker",
         action="store_true",
         help="Adapt jointly across one speaker's full batch. Default: independent WAVs.",
+    )
+    speaker.add_argument(
+        "--history",
+        type=Path,
+        nargs="+",
+        default=(),
+        metavar="PAST_WAV",
+        help="Replay earlier WAVs from this speaker and output only the current WAV.",
     )
     for cmd in (setup, decode):
         cmd.add_argument("--bin", type=Path, help="External Kaldi tools for a package without them")
@@ -255,12 +269,19 @@ def _dispatch(app, args):
     if args.command == "prepare":
         langs = [args.lang] if args.lang else list(LANGUAGES)
         expand(args.work.absolute(), langs)
-    elif args.work:
-        listen(app, args.work.absolute(), args.lang, args.wav, same_speaker=args.same_speaker)
+        return
+    if args.history and len(args.wav) != 1:
+        raise ValueError("History requires exactly one current WAV")
+
+    def decode(work):
+        listen(app, work, args.lang, args.wav, same_speaker=args.same_speaker, history=args.history)
+
+    if args.work:
+        decode(args.work.absolute())
     else:
-        for wav in args.wav:
+        for wav in (*args.history, *args.wav):
             _validate(wav)
         with TemporaryDirectory() as tmp:
             work = Path(tmp) / "runtime"
             expand(work, [args.lang])
-            listen(app, work, args.lang, args.wav, same_speaker=args.same_speaker)
+            decode(work)
