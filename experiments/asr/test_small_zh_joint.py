@@ -193,3 +193,38 @@ restore_graphs(Path("copy"))
 """
     subprocess.run([sys.executable, "-I", "-c", command, str(app)], check=True, cwd=tmp_path)
     assert tuple((tmp_path / "copy" / name).read_bytes() for name in encoded) == original
+
+
+def test_relative_prior_preserves_legacy_graph_and_rejects_mixed_pairs(tmp_path):
+    original = _seeds()
+    graph, old_keys, old_masses = small_zh_joint.pack(*original, relative=False)
+    same_graph, keys, masses = small_zh_joint.pack(*original)
+    assert same_graph == graph
+    assert old_keys.startswith(b"JKS1") and old_masses.startswith(b"JMS1")
+    assert keys.startswith(b"JKS3") and masses.startswith(b"JMS3")
+    assert small_zh_joint.unpack(graph, old_keys, old_masses) == original
+    assert small_zh_joint.unpack(graph, keys, masses) == original
+    for mixed in ((graph, old_keys, masses), (graph, keys, old_masses)):
+        _write(tmp_path, mixed)
+        with pytest.raises(ValueError, match="Mismatched"):
+            small_graph_storage.restore_graphs(tmp_path)
+        assert tuple((tmp_path / f).read_bytes() for f in small_zh_joint.NAMES) == mixed
+
+
+def test_relative_prior_handles_equal_masses_and_wide_successor_rows():
+    # The last ID in this sparse history is a terminal with no successors.
+    base = 1024
+    prev = np.r_[np.arange(1, 901), base, 2 * base].astype("i8")
+    older = np.arange(base), np.zeros(base, "i4")
+    prob = np.full(len(prev), 255, "i4")
+    keys = np.r_[base**2 + np.arange(1, 901), 2 * base**2 + np.arange(1, 901, 2)]
+    masses = (np.arange(len(keys)) % 256).astype("i4")
+    args = base, prev, prob, older, 2
+    kf, mf = BytesIO(), BytesIO()
+    small_zh_joint._level(kf, mf, *args, keys, masses, relative=True)
+    kf.seek(0)
+    mf.seek(0)
+    x, y = small_zh_joint._level(kf, mf, *args, relative=True)
+    assert np.array_equal(x, keys)
+    assert np.array_equal(y, masses)
+    assert kf.read() == mf.read() == b""

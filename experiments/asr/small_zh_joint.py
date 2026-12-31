@@ -42,7 +42,7 @@ def _codes(f, context, values=None, *, wide=False):
     return ans._field(f, context, values, 256, bits=3 if wide else 0)
 
 
-def _level(kf, mf, base, prev, prob, older, order, keys=None, masses=None):
+def _level(kf, mf, base, prev, prob, older, order, keys=None, masses=None, *, relative=False):
     """The shorter suffix's probabilities predict the next set of successor IDs."""
     # Position of the suffix's candidate list in the previous level.
     suffix = prev % (base ** (order - 1))
@@ -50,10 +50,19 @@ def _level(kf, mf, base, prev, prob, older, order, keys=None, masses=None):
     limit = prev.searchsorted((suffix + 1) * base) - offset
     history = prev // base
     siblings = prev.searchsorted((history + 1) * base) - prev.searchsorted(history * base)
-    joint = prob if older is None else prob + older[1][older[0].searchsorted(history)]
-    # More likely contexts usually branch more. Group histories by both
-    # the mass of their prefix and their own conditional mass.
-    ctx = 12 * _degree(siblings) + (joint // 12).clip(max=11)
+    if relative and order > 1:
+        # Within a row, negative log masses have a common normalization.
+        # The difference from the least probable sibling approximates log
+        # count, even when pruning removed some original left contexts.
+        first = np.r_[True, history[1:] != history[:-1]]
+        maxima = np.maximum.reduceat(prob, np.flatnonzero(first))
+        strength = np.repeat(maxima, siblings[first]) - prob
+        ctx = 10 * _degree(siblings if order == 2 else limit) + (strength // 5).clip(max=9)
+        width = 2 if order == 2 else 6
+    else:
+        strength = prob if older is None else prob + older[1][older[0].searchsorted(history)]
+        ctx = 12 * _degree(siblings) + (strength // 12).clip(max=11)
+        width = 6
     count = None
     if keys is not None:
         count = np.bincount(prev.searchsorted(keys // base), minlength=len(prev))
@@ -64,9 +73,23 @@ def _level(kf, mf, base, prev, prob, older, order, keys=None, masses=None):
     start = np.cumsum(count) - count
     parent = np.repeat(np.arange(len(prev)), count)
     # Rank within each sibling group by mass and continuation diversity.
-    priority = prob if order == 1 else prob - 2 * _degree(count)
-    perm = np.lexsort((priority, history))
-    ctx = (_degree(limit) * 16 + _degree(count))[parent]
+    if relative and order > 1:
+        # Dead ends, including sentence boundaries, have no outgoing
+        # diversity but can still be common destinations.
+        priority = prob - _degree(count + 1) - 4 * (limit == 0)
+        perm = np.lexsort((-count, priority, history))
+    else:
+        priority = prob if order == 1 else prob - 2 * _degree(count)
+        perm = np.lexsort((priority, history))
+    if relative:
+        # Gaps start short and grow near the end of the probability-ranked
+        # row. The candidate-to-successor ratio sets their typical scale.
+        buckets = 8 if order < 3 else 2
+        position = np.arange(len(parent)) - start[parent]
+        ctx = _degree(limit[parent] // count[parent]) * buckets
+        ctx += position * buckets // count[parent]
+    else:
+        ctx = (_degree(limit) * 16 + _degree(count))[parent]
     if keys is not None:
         child = prev.searchsorted(keys % (base**order))
         inverse = np.empty(len(perm), "i4")
@@ -88,11 +111,12 @@ def _level(kf, mf, base, prev, prob, older, order, keys=None, masses=None):
 
     # Singleton histories need only their maximum. Other histories often have
     # repeated singleton counts, hence many zero residuals from this maximum.
-    ctx = _degree(count[active]) * 24 + (joint[active] // 6).clip(max=23)
+    ctx = _degree(count[active]) * 24 + (strength[active] // width).clip(max=23)
     peak = None if masses is None else np.maximum.reduceat(masses, start[active])
     ceiling = np.repeat(_codes(mf, ctx, peak), count[active])
     keep = count[parent] > 1
-    ctx = (ceiling[keep] // 5) * 12 + (prob[child[keep]] // 8).clip(max=11)
+    groups, width = (10, 5) if relative and order < 3 else (12, 8)
+    ctx = (ceiling[keep] // 5) * groups + (prob[child[keep]] // width).clip(max=groups - 1)
     delta = None if masses is None else ceiling[keep] - masses[keep]
     ceiling[keep] -= _codes(mf, ctx, delta)
     if np.any(ceiling < 0):
@@ -204,7 +228,7 @@ def _digest(graph, seed, prior):
     return h.digest()
 
 
-def pack(graph, seed, prior):
+def pack(graph, seed, prior, *, relative=True):
     """Encode three ordinary deployment seeds. No dictionaries or training files."""
     from . import small_zh_prior
 
@@ -222,13 +246,24 @@ def pack(graph, seed, prior):
         raise ValueError("Mismatched prior length")
     scores = np.split(codes, np.cumsum(sizes)[:-1])
     kf, mf = BytesIO(), BytesIO()
-    kf.write(b"JKS1" + seed[:36])
-    mf.write(b"JMS1" + prior[:37])
+    kf.write((b"JKS3" if relative else b"JKS1") + seed[:36])
+    mf.write((b"JMS3" if relative else b"JMS1") + prior[:37])
     _write(kf, zlib.compress(np.diff(keys[0], prepend=0).astype("<u2").tobytes()))
     mf.write(scores[0].astype("u1").tobytes())
     for i in (1, 2, 3):
         older = None if i == 1 else (keys[i - 2], scores[i - 2])
-        _level(kf, mf, len(words), keys[i - 1], scores[i - 1], older, i, keys[i], scores[i])
+        _level(
+            kf,
+            mf,
+            len(words),
+            keys[i - 1],
+            scores[i - 1],
+            older,
+            i,
+            keys[i],
+            scores[i],
+            relative=relative,
+        )
     speech = _trigrams(counts, words, keys[2], keys[1], scores[2], False)
     digest = _digest(raw, seed, prior)
     return MAGIC + digest + lzma.compress(head + speech), kf.getvalue(), mf.getvalue()
@@ -236,7 +271,9 @@ def pack(graph, seed, prior):
 
 def unpack(graph, seed, prior):
     """Recover all three original byte streams from the shared records."""
-    if not (graph.startswith(MAGIC) and seed.startswith(b"JKS1") and prior.startswith(b"JMS1")):
+    relative = seed.startswith(b"JKS3") and prior.startswith(b"JMS3")
+    legacy = seed.startswith(b"JKS1") and prior.startswith(b"JMS1")
+    if not graph.startswith(MAGIC) or not (relative or legacy):
         raise ValueError("Mismatched Mandarin streams")
     words, head, counts = _graph(lzma.decompress(graph[36:]), seed[4:])
     kf, mf = BytesIO(seed[40:]), BytesIO(prior[41:])
@@ -247,7 +284,7 @@ def unpack(graph, seed, prior):
     scores = [np.frombuffer(_take(mf, len(key0)), "u1").astype("i4")]
     for i in (1, 2, 3):
         older = None if i == 1 else (keys[i - 2], scores[i - 2])
-        x, q = _level(kf, mf, len(words), keys[i - 1], scores[i - 1], older, i)
+        x, q = _level(kf, mf, len(words), keys[i - 1], scores[i - 1], older, i, relative=relative)
         keys.append(x)
         scores.append(q)
     if kf.read(1) or mf.read(1):
