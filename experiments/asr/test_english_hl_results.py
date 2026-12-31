@@ -122,15 +122,27 @@ def test_english_graph_interpolation_uses_matched_development_recordings():
     for old, new in zip(control, rows, strict=True):
         for key in ("id", "split", "reference"):
             assert old[key] == new[key]
-    _check_scores(rows, (("base460", 2035, 346, 10.7325), ("mix460", 2015, 347, 10.6899)))
-    for split, base, mix, better, worse in (
-        ("probe", 814, 803, 18, 7),
-        ("select", 1221, 1212, 28, 20),
+        assert old["extra_search"] == new["base100"]
+    _check_scores(
+        rows,
+        (
+            ("base460", 2035, 346, 10.7325),
+            ("mix460", 2015, 347, 10.6899),
+            ("base100", 1884, 369, 9.7976),
+            ("mix100", 1890, 367, 9.8428),
+        ),
+    )
+    for hours, split, base, mix, better, worse in (
+        (460, "probe", 814, 803, 18, 7),
+        (460, "select", 1221, 1212, 28, 20),
+        (100, "probe", 749, 748, 9, 7),
+        (100, "select", 1135, 1142, 14, 22),
     ):
         part = [r for r in rows if r["split"] == split]
-        assert sum(int(r["base460"]) for r in part) == base
-        assert sum(int(r["mix460"]) for r in part) == mix
-        gains = [int(r["base460"]) - int(r["mix460"]) for r in part]
+        left, right = f"base{hours}", f"mix{hours}"
+        assert sum(int(r[left]) for r in part) == base
+        assert sum(int(r[right]) for r in part) == mix
+        gains = [int(r[left]) - int(r[right]) for r in part]
         assert (sum(d > 0 for d in gains), sum(d < 0 for d in gains)) == (better, worse)
 
 
