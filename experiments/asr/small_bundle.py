@@ -86,16 +86,17 @@ def _runtime_modules(assets, *, joint=False):
             elif head[36:] == b"\xfd7zXZ\0":
                 omit.update(("small_extended", "small_compact_context"))
 
-    # GMC4 imports GMC3 helpers. Both languages and the second Mandarin model
+    # Both lattice codecs use GMC3 helpers. Both languages and the second Mandarin model
     # can choose different codecs. For unrecognized seeds, keep every decoder.
     models = {prefix(path) for path in (assets / "acoustic").glob("*.sat")}
     if models and all(
-        tag.startswith((b"x", b"BZh")) or tag in (b"GMC3", b"GMC4", b"PRD1", b"PRD2", b"HLR1")
+        tag.startswith((b"x", b"BZh"))
+        or tag in (b"GMC3", b"GMC4", b"GMC5", b"GMC6", b"PRD1", b"PRD2", b"HLR1")
         for tag in models
     ):
-        if b"GMC4" not in models:
+        if not models.intersection((b"GMC4", b"GMC5", b"GMC6")):
             omit.add("small_lattice")
-        if not models.intersection((b"GMC3", b"GMC4")):
+        if not models.intersection((b"GMC3", b"GMC4", b"GMC5", b"GMC6")):
             omit.add("small_centroids")
         if not models.intersection((b"PRD1", b"PRD2")):
             omit.add("small_fidelity")

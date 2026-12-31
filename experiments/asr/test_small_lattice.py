@@ -99,7 +99,7 @@ def test_full_shrink_is_an_encoder_option(tmp_path):
     assert updated == small_bundle._acoustic("en", src, None, config)
     assert updated != previous
     assert updated == codec.pack(src, 172, 420, full_shrink=True)
-    assert updated.startswith(b"GMC4")
+    assert updated.startswith((b"GMC4", b"GMC5", b"GMC6"))
     sat.unpack(updated, tmp_path / "restored")
     before = sat._load(src)
     after = sat._load(tmp_path / "restored")

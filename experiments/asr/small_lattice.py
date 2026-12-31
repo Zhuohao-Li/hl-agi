@@ -1,4 +1,4 @@
-"""GMC4. Decorrelated SAT lattice coding and sparse SI residuals."""
+"""GMC4, GMC5 and GMC6. Decorrelated SAT lattice coding and sparse SI residuals."""
 
 import lzma
 import struct
@@ -12,6 +12,8 @@ from . import small_acoustic as c
 from . import small_centroids as base
 
 MAGIC = b"GMC4"
+COMPACT = b"GMC5"
+ADAPTIVE = b"GMC6"
 
 
 def _contexts(logweights, counts, dim):
@@ -189,19 +191,194 @@ def pack(sat, step=185, correction=420, *, full_shrink=False, gaussians=None):
     meta.write(struct.pack("<HH", step, correction))
     for part in [(sat / f).read_bytes() for f in c._SIDE] + [header]:
         meta.write(c._int(len(part)) + part)
-    for part in (counts.astype("<u2"), logweights, coef, *frame, axes):
+    meta.write(counts.astype("<u2").tobytes())
+    meta.write(logweights.tobytes())
+    codes = np.concatenate((qa, qb)).transpose(0, 2, 1).copy()
+    return _pack(meta.getvalue(), counts, logweights, coef, (*frame, axes), codes)
+
+
+def _pack(prefix, counts, logweights, coef, arrays, codes):
+    args = prefix, counts, logweights, coef, arrays, codes
+    legacy = _encode(MAGIC, *args)
+    if codes.shape[1] % 8:
+        return legacy
+    return min(legacy, _encode(COMPACT, *args), _encode(ADAPTIVE, *args), key=len)
+
+
+def _encode(tag, prefix, counts, logweights, coef, arrays, codes):
+
+    meta = BytesIO()
+    meta.write(prefix)
+    if tag == MAGIC:
+        meta.write(coef.tobytes())
+    else:
+        # Zigzag, then separate high bytes to group small regression terms.
+        raw = ((coef << 1) ^ (coef >> 15)).astype("<u2").ravel().view("u1")
+        meta.write(raw.reshape(-1, 2).T.tobytes())
+    for part in arrays:
         meta.write(part.tobytes())
-    context = _contexts(logweights, counts, first.shape[2])
-    q = np.concatenate((qa, qb)).transpose(0, 2, 1).ravel()
-    encoded = base._encode(meta, q, context)
+    if tag == MAGIC:
+        context = _contexts(logweights, counts, codes.shape[1])
+        encoded = base._encode(meta, codes.ravel(), context)
+    else:
+        encoded = _compact(meta, counts, logweights, codes, adaptive=tag == ADAPTIVE)
     info = lzma.compress(meta.getvalue(), preset=4)
     body = c._int(len(info)) + info + encoded
-    return MAGIC + struct.pack("<I", zlib.crc32(body)) + body
+    return tag + struct.pack("<I", zlib.crc32(body)) + body
+
+
+def _profile(codes):
+    # Empirical axis scale or occupancy. These small signed codes are
+    # transmitted so decoder arithmetic is entirely integer-valued.
+    d, n = codes.shape[1:]
+    primary = codes[:2].reshape(2, d // 8, 8, n)
+    shift = primary[:, :, 7:8] & 1
+    values = primary.astype("i4")
+    values[:, :, 7] = (values[:, :, 7] & ~1) + (values[:, :, :7].sum(2) & 1)
+    scale = np.minimum(30, np.abs(values + shift * 0.5)).mean(-1).reshape(2, d)
+    p = np.mean(codes[2:] != 0, axis=-1)
+    logit = np.log((p + 1e-4) / (1 - p + 1e-4))
+    return (
+        np.rint(16 * np.vstack((np.log(scale.clip(min=0.005)), logit))).clip(-128, 127).astype("i1")
+    )
+
+
+def _prior(counts, logweights):
+    size = np.repeat(counts, counts)
+    pos = np.arange(len(size), dtype="i4") - np.repeat(np.cumsum(counts) - counts, counts)
+    # Approximate 128 * log2(size / 20) by linearly interpolating powers of two.
+    bits = np.array([int(x).bit_length() - 1 for x in counts], dtype="i4")
+    lg = np.repeat(128 * bits + ((128 * counts) >> bits) - 672, counts)
+    # The previous components predict the PDF center more accurately as
+    # their count grows. Approximate the log width correction in 1/1024
+    # units, separately for SAT means, precisions and their SI residuals.
+    a, b = logweights.astype("i4") - 24
+    return (
+        7 * lg - 6 * a - 48 * b + 552 // (1 + pos) - 82,
+        6 * lg - 12 * a - 22 * b - 307 * pos // size + 143,
+        28 * lg + 18 * a - 140 * b - 307,
+        28 * lg + 6 * a - 134 * b - 307,
+    )
+
+
+def _cells(counts, logweights, width, shift):
+    d = width.shape[1]
+    cells = np.empty((4, d, shift.shape[-1]), "u1")
+    for k, prior in enumerate(_prior(counts, logweights)):
+        level = width[k, :, None].astype("i4") * 64 + prior
+        if k < 2:
+            h = np.repeat(shift[k], 8, axis=0)
+            group = ((11 * level + 21504) >> 11).clip(0, 23)
+            cells[k] = 48 * k + 24 * h + group
+            low = ((level[7::8] + 1920) >> 8).clip(0, 15)
+            cells[k, 7::8] = 96 + 16 * shift[k] + low
+        else:
+            group = ((5 * level + 38400) >> 10).clip(0, 63)
+            cells[k] = 128 + (k - 2) * 64 + group
+    return cells.ravel()
+
+
+def _mirror(codes, shift, inverse):
+    # The eighth coordinate is restored with parity from the first seven.
+    # If both bits are set, reflect around -1/2 to center its distribution.
+    blocks = codes[:2].reshape(2, -1, 8, codes.shape[-1])
+    tail = blocks[:, :, 7]
+    mask = -(blocks[:, :, :7].sum(2) & shift)
+    tail[:] = ((tail ^ mask) * 2 + shift) if inverse else ((tail >> 1) ^ mask)
+
+
+def _compact(meta, counts, logweights, codes, *, adaptive=False):
+    profile = _profile(codes)
+    meta.write(profile.tobytes())
+    shift = (codes[:2, 7::8] & 1).astype("u1")
+    q = codes.copy()
+    _mirror(q, shift, False)
+    if adaptive:
+        body = _adaptive(meta, counts, logweights, profile, shift, q)
+    else:
+        body = base._encode(meta, q.ravel(), _cells(counts, logweights, profile, shift))
+    return np.packbits(shift).tobytes() + body
+
+
+def _amp(level):
+    # Linearly interpolate adjacent powers of two for 256 * exp(level / 1024).
+    u = (8192 + ((1477 * level) >> 10)).clip(0, 19 * 1024)
+    return ((1024 + (u & 1023)) << (u >> 10)) >> 10
+
+
+def _rows(counts, logweights, profile, shift, codes):
+    """A row of contexts uses only previous coordinates of the same component."""
+    n = codes.shape[2]
+    # Reserve context 255 for deterministic zero padding. Each decoded row
+    # must be complete before its values can guide the following row.
+    size = n + (-n) % base._LANES
+    for k, prior in enumerate(_prior(counts, logweights)):
+        score = np.zeros(n, "i4")
+        mass = np.zeros(n, "i4")
+        seen = 0
+        for j, row in enumerate(codes[k]):
+            level = prior + int(profile[k, j]) * 64
+            cell = np.full(size, 255, "u1")
+            if k < 2:
+                bit = shift[k, j // 8].astype("i4")
+                x = level + (3 * score) // (seen + 10)
+                if j % 8 == 7:
+                    odd = codes[k, j - 7 : j].sum(0) & 1
+                    group = 96 + 16 * bit + 8 * odd + ((x + 1792) >> 9).clip(0, 7)
+                else:
+                    group = 48 * k + 24 * bit + ((11 * x + 21504) >> 11).clip(0, 23)
+            else:
+                x = level + (2048 * (score - mass)) // (1280 + score + mass)
+                group = (128 + (k - 2) * 64 + ((5 * x + 38400) >> 10).clip(0, 63)).clip(max=254)
+            cell[:n] = group
+            yield cell, row
+            # During decoding the caller has now filled this row. The first
+            # seven coordinates suggest a scale by their absolute magnitude.
+            # For sparse corrections use the excess count of nonzero terms.
+            if k < 2 and j % 8 != 7:
+                amp = (_amp(-level) // 2).clip(max=16384)
+                score += (amp * np.abs(2 * row.astype("i4") + bit)).clip(max=768) - 256
+                seen += 1
+            if k >= 2:
+                score += 256 * (row != 0)
+                mass += 65536 // (256 + _amp(-level))
+
+
+def _adaptive(meta, counts, logweights, profile, shift, codes):
+    ctx = np.stack([row for row, _ in _rows(counts, logweights, profile, shift, codes)])
+    n = codes.shape[2]
+    tokens = np.zeros(ctx.shape, "i2")
+    tokens[:, :n] = codes.reshape(-1, n)
+    return base._encode(meta, tokens.ravel(), ctx.ravel())
+
+
+def _expand(meta, stream, counts, logweights, dim, *, adaptive=False):
+    if dim % 8:
+        raise ValueError("Expected complete E8 blocks")
+    n = int(counts.sum())
+    width = np.frombuffer(c._take(meta, 4 * dim), "i1").reshape(4, dim)
+    size = n * dim // 4
+    bits = np.frombuffer(c._take(stream, (size + 7) // 8), "u1")
+    if size % 8 and bits[-1] & ((1 << (8 - size % 8)) - 1):
+        raise ValueError("Invalid shift padding")
+    shift = np.unpackbits(bits, count=size).reshape(2, dim // 8, n)
+    if adaptive:
+        q = np.empty((4, dim, n), "i4")
+        base._decode_parts(meta, stream, _rows(counts, logweights, width, shift, q))
+    else:
+        cells = _cells(counts, logweights, width, shift)
+        q = base._decode(meta, stream, cells).reshape(4, dim, n)
+    _mirror(q, shift, True)
+    if np.any(np.abs(q) >= 32768):
+        raise ValueError("Invalid compact lattice codes")
+    return q
 
 
 def unpack(data, sat):
     """Restore both DiagGMMs, original transition model, tree and transforms."""
-    if not data.startswith(MAGIC) or data[4:8] != struct.pack("<I", zlib.crc32(data[8:])):
+    if not data.startswith((MAGIC, COMPACT, ADAPTIVE)) or data[4:8] != struct.pack(
+        "<I", zlib.crc32(data[8:])
+    ):
         raise ValueError("Invalid centroid header or checksum")
     stream = BytesIO(data[8:])
     try:
@@ -218,12 +395,21 @@ def unpack(data, sat):
     logweights = np.frombuffer(c._take(meta, 2 * n), "u1").reshape(2, n)
     weights = base._normalize(logweights.astype("u2") * 2, counts)
     shape = (7 * dim + 1, 2 * dim)
-    coef = np.frombuffer(c._take(meta, 2 * shape[0] * shape[1]), "<i2").reshape(shape)
+    packed = data.startswith((COMPACT, ADAPTIVE))
+    raw = c._take(meta, 2 * shape[0] * shape[1])
+    if packed:
+        u = np.frombuffer(raw, "u1").reshape(2, -1).T.copy().view("<u2").reshape(shape)
+        coef = ((u >> 1) ^ -(u & 1)).view("<i2")
+    else:
+        coef = np.frombuffer(raw, "<i2").reshape(shape)
     main = np.frombuffer(c._take(meta, 4 * dim * dim), "<i2").reshape(2, dim, dim)
     var = np.frombuffer(c._take(meta, 8 * dim), "<f4").reshape(2, dim)
     axes = np.frombuffer(c._take(meta, 4 * dim * dim), "<i2").reshape(2, dim, dim)
-    context = _contexts(logweights, counts, dim)
-    qa, qb = base._decode(meta, stream, context).reshape(2, 2, dim, n).transpose(0, 1, 3, 2)
+    if packed:
+        q = _expand(meta, stream, counts, logweights, dim, adaptive=data.startswith(ADAPTIVE))
+    else:
+        q = base._decode(meta, stream, _contexts(logweights, counts, dim))
+    qa, qb = q.reshape(2, 2, dim, n).transpose(0, 1, 3, 2)
     if not np.all(np.isfinite(var) & (var > 0)):
         raise ValueError("Invalid centroid variance")
     first, _ = _primary(qa, counts, weights, step, (main, var), decode=True)

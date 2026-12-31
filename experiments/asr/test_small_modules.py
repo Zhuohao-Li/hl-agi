@@ -20,6 +20,8 @@ def _asset(folder, name, data=b""):
     "format_,expected",
     [
         (b"GMC4", {"small_lattice", "small_centroids"}),
+        (b"GMC5", {"small_lattice", "small_centroids"}),
+        (b"GMC6", {"small_lattice", "small_centroids"}),
         (b"GMC3", {"small_centroids"}),
         (b"PRD2", {"small_fidelity"}),
         (b"PRD1", {"small_fidelity"}),

@@ -71,6 +71,13 @@ def _encode(meta, codes, context):
 
 
 def _decode(meta, stream, context):
+    out = np.empty(len(context), "i4")
+    _decode_parts(meta, stream, ((context, out),))
+    return out
+
+
+def _decode_parts(meta, stream, parts):
+    """Decode each context block before the caller constructs the next one."""
     freq = (
         np.frombuffer(c._take(meta, 2 * _GROUPS * _SIZE), "<u2")
         .astype("u4")
@@ -83,22 +90,25 @@ def _decode(meta, stream, context):
         _GROUPS, _TOTAL
     )
     state = np.frombuffer(c._take(stream, 4 * _LANES), "<u4").astype("u4")
-    cells = _blocks(context)
-    out = np.empty_like(cells)
-    for row, group in zip(out, cells, strict=True):
-        idx = state & (_TOTAL - 1)
-        row[:] = lookup[group, idx]
-        state = (state >> 14) * freq[group, row] + idx - base[group, row]
-        cut = state < _LIMIT
-        words = np.frombuffer(c._take(stream, 2 * int(cut.sum())), "<u2")
-        state[cut] = (state[cut] << 16) + words
-    q = out.ravel()[: len(context)].astype("i4")
-    wide = q == _SIZE - 1
-    q -= _CAP
-    q[wide] = np.frombuffer(c._take(meta, 2 * int(wide.sum())), "<i2")
+    for context, dest in parts:
+        cells = _blocks(context)
+        out = np.empty_like(cells)
+        for row, group in zip(out, cells, strict=True):
+            idx = state & (_TOTAL - 1)
+            row[:] = lookup[group, idx]
+            state = (state >> 14) * freq[group, row] + idx - base[group, row]
+            cut = state < _LIMIT
+            words = np.frombuffer(c._take(stream, 2 * int(cut.sum())), "<u2")
+            state[cut] = (state[cut] << 16) + words
+        q = out.ravel()[: len(context)].astype("i4")
+        wide = q == _SIZE - 1
+        q -= _CAP
+        q[wide] = np.frombuffer(c._take(meta, 2 * int(wide.sum())), "<i2")
+        if np.any(q[len(dest) :]):
+            raise ValueError("Invalid centroid padding")
+        dest[:] = q[: len(dest)]
     if stream.read(1) or meta.read(1) or np.any(state != _LIMIT):
         raise ValueError("Trailing or corrupt centroid data")
-    return q
 
 
 def _normalize(logweights, counts):
