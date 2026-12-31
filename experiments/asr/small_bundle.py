@@ -28,6 +28,7 @@ MODULES = (
     "small_graph",
     "small_graph_compact",
     "small_graph_en",
+    "small_graph_predict",
     "small_graph_storage",
     "small_graph_zh",
     "small_lattice",
@@ -57,6 +58,8 @@ def _runtime_modules(assets, *, joint=False):
     # The zipapp has no causal command. Keep the registration order deterministic.
     omit = {"kaldi_causal"}
     graph = assets / "en_graph"
+    if prefix(assets / "en_lm/english.lm") != b"EN4D":
+        omit.add("small_graph_predict")
     if not (graph / "calibrate").is_file():
         omit.add("kaldi_calibration")
     if not (graph / "margin.bin").is_file():

@@ -80,7 +80,7 @@ def _trigrams(words, lm, data, inverse, prior=None):
     return np.array([b, c, a, n], "<u2")[:, original].tobytes()
 
 
-def _convert(raw, side, inverse, prior=None):
+def _convert(raw, side, inverse, prior=None, english=None):
     stream, out = BytesIO(raw), BytesIO()
     header = stream.read(38)
     if len(header) != 38 or header[:6] not in (b"HLG1EN", b"HLG1ZH"):
@@ -104,6 +104,15 @@ def _convert(raw, side, inverse, prior=None):
             # Native OpenFst property flags must be kept verbatim.
             size = small_graph_en._HEADER
             piece = piece[:size] + (_lexicon(words, phones, rare)[size:] if inverse else b"")
+        if (
+            name == "G.fst"
+            and en
+            and english is not None
+            and piece.startswith(b"EGP1" if inverse else b"EGQ1")
+        ):
+            from . import small_graph_predict
+
+            piece = small_graph_predict.transform(piece, english, inverse)
         if name == "G.fst" and not en:
             if side[:36] != small_zh.MAGIC + digest:
                 raise ValueError("Wrong Mandarin vocabulary")
@@ -161,7 +170,7 @@ def store(name, data, assets):
     p = assets / _PRIOR
     if name == "zh_graph/graph.xz" and p.is_file() and not p.is_symlink():
         prior = p.read_bytes()
-    shared = _convert(original, side.read_bytes(), False, prior)
+    shared = _convert(original, side.read_bytes(), False, prior, assets / "en_lm/english.lm")
     if shared is original:
         return data
     header = _RANKED + hashlib.sha256(prior).digest() if prior is not None else _MAGIC
@@ -183,7 +192,7 @@ def restore(name, data, assets):
             raise ValueError("Mismatched shared graph prior")
     shared = lzma.decompress(data[36 if prior is not None else 4 :])
     side = (assets / _GRAPH[name]).read_bytes()
-    return lzma.compress(_convert(shared, side, True, prior))
+    return lzma.compress(_convert(shared, side, True, prior, assets / "en_lm/english.lm"))
 
 
 def restore_graphs(assets):
