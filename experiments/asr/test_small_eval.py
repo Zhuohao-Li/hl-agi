@@ -198,6 +198,53 @@ def test_english_new_language_table_can_reuse_only_matching_search(tmp_path, mon
         bench.recognize(base, lang, split, work, nj=1, stage="decode")
 
 
+def test_development_reranker_subtracts_the_sealed_first_pass(tmp_path, monkeypatch):
+    from experiments.asr import small_graph
+
+    base, lang, split, work = setup(tmp_path, "en", monkeypatch)
+    old = base / bench.PRIMARY[lang] / "data/lang_books"
+    for name in small_graph._FILES:
+        if not (old / name).exists():
+            (old / name).parent.mkdir(exist_ok=True)
+            (old / name).write_text(name)
+    candidate = tmp_path / "candidate"
+    target = candidate / bench.PRIMARY[lang] / "data"
+    other = shutil.copytree(old, target / "lang_books")
+    (other / "G.fst").write_bytes(b"other grammar")
+    new = target / "lang_fourgram"
+    new.mkdir()
+    shutil.copyfile(old / "words.txt", new / "words.txt")
+    (new / "G.carpa").write_bytes(b"new table")
+    data = bench.BASE / "en/data" / split
+    bench._search(base, data, lang, split, work, 1, "decode")
+
+    def gated(root, _):
+        assert (root / "data/lang_books/G.fst").samefile(old / "G.fst")
+        assert (root / "data/lang_fourgram/G.carpa").samefile(new / "G.carpa")
+        assert not (root / "data/confirm/text").exists()
+        return {"a": ["candidate"]}
+
+    monkeypatch.setattr(bench.kaldi_full, "gated", gated)
+
+    def score(stage="score", name=split):
+        return bench._search(base, data, lang, name, work, 1, stage, rerank=candidate)
+
+    assert score() == {"a": ["candidate"]}
+    for stage, part in (("both", split), ("score", "official")):
+        with pytest.raises(ValueError, match="development score"):
+            score(stage, part)
+    for path, reason in (
+        (new / "words.txt", "reranking table"),
+        (other / "L_disambig.fst", "lexicon"),
+        (old / "G.fst", "Changed models"),
+    ):
+        before = path.read_bytes()
+        path.write_bytes(b"changed")
+        with pytest.raises(ValueError, match=reason):
+            score()
+        path.write_bytes(before)
+
+
 def test_older_search_requires_a_known_graph_and_original_source_hashes(tmp_path, monkeypatch):
     base, lang, split, work = setup(tmp_path, "en", monkeypatch)
     bench.recognize(base, lang, split, work, nj=1, stage="decode")

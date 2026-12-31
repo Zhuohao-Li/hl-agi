@@ -139,8 +139,23 @@ def _stage(model, root, data, split):
     kaldi_scale_decode.inputs(data, root / "data" / split)
 
 
+def _reranker(primary, candidate):
+    """Keep the original first-pass costs, pronunciation paths and word IDs."""
+    from . import small_graph
+
+    old = primary / "data/lang_books"
+    data = candidate.resolve() / PRIMARY["en"] / "data"
+    for name in small_graph._FILES:
+        if name != "G.fst" and _digest(old / name) != _digest(data / "lang_books" / name):
+            raise ValueError(f"Reranking requires the same English lexicon: {name}")
+    new = data / "lang_fourgram"
+    if _digest(old / "words.txt") != _digest(new / "words.txt") or not (new / "G.carpa").is_file():
+        raise ValueError("Mismatched or missing English reranking table")
+    return new
+
+
 @contextmanager
-def rescoring(models, data, lang, split, work):
+def rescoring(models, data, lang, split, work, *, rerank=None):
     # Rescoring can be repeated without reusing a language table or rewriting the first pass.
     with TemporaryDirectory(dir=work) as tmp:
         for role, model in models.items():
@@ -149,15 +164,18 @@ def rescoring(models, data, lang, split, work):
             for suffix in ("", ".si"):
                 name = f"exp/sat/decode_direct_{split}{suffix}"
                 kaldi_refresh.link(work / role / name, root / name)
-            for name in (
-                ("data/lang_books", "data/lang_fourgram") if lang == "en" else (kaldi_charlm.OLD,)
-            ):
-                kaldi_refresh.link(model / name, root / name)
+            if lang == "en":
+                # Subtract the grammar actually used to generate these lattices.
+                kaldi_refresh.link(model / "data/lang_books", root / "data/lang_books")
+                replacement = _reranker(model, rerank) if rerank else model / "data/lang_fourgram"
+                kaldi_refresh.link(replacement, root / "data/lang_fourgram")
+            else:
+                kaldi_refresh.link(model / kaldi_charlm.OLD, root / kaldi_charlm.OLD)
         yield Path(tmp)
 
 
-def _predict(base, models, data, lang, split, work):
-    with rescoring(models, data, lang, split, work) as tmp:
+def _predict(base, models, data, lang, split, work, rerank=None):
+    with rescoring(models, data, lang, split, work, rerank=rerank) as tmp:
         primary = tmp / "primary"
         if lang == "en":
             return kaldi_full.gated(primary, split)
@@ -315,8 +333,11 @@ def _search(
     *,
     per_wav=False,
     feature_cache=None,
+    rerank=None,
 ):
     """Share the reference-free search and provenance checks with dev-clean."""
+    if rerank is not None and (lang != "en" or stage != "score" or split == "official"):
+        raise ValueError("A separate reranker requires an English development score pass")
     models = {"primary": base / PRIMARY[lang]}
     if blend:
         models["secondary"] = base / "tree/zh"
@@ -368,7 +389,7 @@ def _search(
             return None
     else:
         verify_search(models, data, lang, split, work, nj, sessions=sessions)
-    return _predict(base, models, data, lang, split, work)
+    return _predict(base, models, data, lang, split, work, rerank)
 
 
 def _pair(rows, baseline, keys, field):

@@ -52,6 +52,11 @@ def main():
     parser.add_argument("split", choices=kaldi_clean_dev.SPLITS)
     parser.add_argument("work", type=Path)
     parser.add_argument("--stage", choices=("decode", "score", "both"), default="both")
+    parser.add_argument(
+        "--rerank-from",
+        type=Path,
+        help="For --stage score, try another restored Kaldi directory's second-pass LM only",
+    )
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--per-wav", action="store_true", help="Match individual listen calls")
     parser.add_argument("--output", type=Path)
@@ -70,6 +75,7 @@ def main():
         args.jobs,
         args.stage,
         per_wav=args.per_wav,
+        rerank=args.rerank_from,
     )
     if predictions is not None:
         rows = score(data, split, predictions)
