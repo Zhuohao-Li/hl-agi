@@ -25,7 +25,8 @@ set -e
 D=runs/compact
 .venv/bin/python -m experiments.asr.small_native_build "$D/tools"
 .venv/bin/python -m experiments.asr.small_native_pack \
-  "$D/base.pyz" "$D/tools" "$D/asr.pyz" --max-bytes 10000000 --compress-source
+  "$D/base.pyz" "$D/tools" "$D/asr.pyz" --max-bytes 10000000 \
+  --compress-source --arm64-bcj
 .venv/bin/python -I "$D/asr.pyz" info
 shasum -a 256 "$D/asr.pyz"
 ```
@@ -38,6 +39,12 @@ shasum -a 256 "$D/asr.pyz"
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 10 MB | 354,509 | 130,827 | 9,781,728 | 9,558,046 | 223,682 |
 | 50 MB | 374,545 | 138,271 | 43,306,951 | 43,070,677 | 236,274 |
+
+`--arm64-bcj` 在 XZ 压缩前改写 ARM64 指令中的相对地址，让指向相同位置的分支更容易压缩。构建机需有支持 `--arm64` 的 `xz`，这里使用 5.8.5。构建机和使用者的 Python 都要链接支持 ARM64 过滤器的 liblzma。安装时由 Python 标准库直接还原，无需运行 `xz`。若需兼容旧版 liblzma，构建时去掉该选项，重新核对体积。
+
+单独开启该选项，`hl-kaldi` 从 487,052 降至 403,960 字节，`libfst.26.dylib` 从 192,192 降至 162,048 字节，整包再省 113,236 字节。打包时逐文件解压对比，含签名在内的可执行文件和原本的动态库字节不变。使用提交 [3612453](https://github.com/Zhuohao-Li/hl-agi/commit/3612453) 的源码和相同的两组模型，两个选项一起开启时，原生对照包分别为 9,445,093 和 42,957,724 字节。
+
+普通话双树仅还原一次首轮语法和词典。两套声学模型通过硬链接复用 7 个相同的输入文件，分别编译 HCLG。对照原有两套输入，逐字节匹配，展开后的缓存少存 25,158,954 字节。这一项节省只计入缓存。
 
 ## 哪些表可以由规则恢复
 
