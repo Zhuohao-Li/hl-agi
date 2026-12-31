@@ -134,33 +134,36 @@ def _forest(keys, pairs, q, words):
     out = np.bincount(left, minlength=len(pairs))
     degree = _degree(out[left])
     ctx = 20 * degree + (q // 4).clip(max=19)
+    priority = out + np.bincount(right, minlength=len(pairs))
+    boundary = (pairs // b == words["<s>"]) | (pairs % b == words["</s>"])
+    keep, forest = _omit(left, right, priority, boundary, 4 * degree + 255 - q)
+    return keep, ctx[keep], forest
+
+
+def _omit(left, right, priority, boundary, score):
+    """Select one edge per non-root history, preferring high estimated coding costs."""
     # The strict total order precludes cycles. Ties use the lexical ID,
     # and sentence boundaries are always roots (their flow is open).
-    priority = out + np.bincount(right, minlength=len(pairs))
-    priority = priority * len(pairs) + np.arange(len(pairs))
-    boundary = (pairs // b == words["<s>"]) | (pairs % b == words["</s>"])
+    size, n = len(priority), len(left)
+    priority = priority.astype("i8") * size + np.arange(size)
     priority[boundary] = np.iinfo("i8").max
     incoming = priority[left] > priority[right]
     source = np.where(incoming, right, left)
     target = np.where(incoming, left, right)
     legal = (source != target) & ~boundary[source]
     # Prefer omitting edges whose counts would be expensive to code.
-    rank = (4 * degree + 255 - q).astype("i8") * len(keys) + np.arange(len(keys))
-    best = np.full(len(pairs), -1, "i8")
+    rank = (score.astype("i8") - score.min(initial=0)) * n + np.arange(n)
+    best = np.full(size, -1, "i8")
     np.maximum.at(best, source[legal], rank[legal])
     rows = np.flatnonzero(best >= 0)
-    edges = best[rows] % len(keys)
-    keep = np.ones(len(keys), bool)
+    edges = best[rows] % n
+    keep = np.ones(n, bool)
     keep[edges] = False
-    return (
-        keep,
-        ctx[keep],
-        (left, right, rows, edges, target[edges], np.where(incoming[edges], -1, 1)),
-    )
+    return keep, (left, right, rows, edges, target[edges], np.where(incoming[edges], -1, 1))
 
 
 def _balance(counts, n, forest):
-    # At each interior bigram, incoming and outgoing speech counts are equal.
+    # At each interior history, incoming and outgoing counts are equal.
     # Accumulate the known imbalances up the forest by pointer doubling.
     left, right, rows, edges, parents, sign = forest
     incoming = np.bincount(right, weights=counts, minlength=n)

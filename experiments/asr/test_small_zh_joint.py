@@ -90,6 +90,21 @@ def test_wide_integer_buckets_and_remainders():
     assert stream.read() == b""
 
 
+def test_omit_balances_negative_scores_without_using_self_loops_or_boundaries():
+    # Two overlapping paths with open endpoints and an internal self-loop.
+    left = np.array([0, 1, 1, 2, 2, 3])
+    right = np.array([1, 1, 2, 1, 3, 4])
+    expected = np.array([6, 300, 9, 3, 6, 6])
+    priority = np.bincount(left, minlength=5) + np.bincount(right, minlength=5)
+    keep, forest = small_zh_joint._omit(
+        left, right, priority, np.array([1, 0, 0, 0, 1], bool), -np.arange(1, len(left) + 1)
+    )
+    assert keep[1] and (~keep).sum() == 3
+    result = np.where(keep, expected, 0)
+    small_zh_joint._balance(result, len(priority), forest)
+    assert np.array_equal(result, expected)
+
+
 def test_optional_bundle_keeps_rans_for_plain_english(tmp_path, monkeypatch):
     root = tmp_path / "assets"
     assert small_zh_joint.store(root) == {}
