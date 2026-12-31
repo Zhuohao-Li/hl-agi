@@ -106,6 +106,7 @@ def test_compact_reranking_scores_match_both_original_splits():
             ("common", 1939, 362, 9.9651),
             ("arcs", 1920, 368, 9.9574),
             ("mid23", 1574, 421, 8.2694),
+            ("long_margin", 1594, 423, 8.3595),
             ("rbalanced", 1919, 364, 9.9855),
             ("rextra", 1892, 369, 9.8219),
             ("extra_search", 1884, 369, 9.7976),

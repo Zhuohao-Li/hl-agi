@@ -246,9 +246,43 @@ D=runs/english-hl
 
 此配置的 `short.bin` SHA-256 为 `0e4c82cbf0a49509a3f94b91de02829f88aa621e6174ffef28ac6b1bec686946`。重新打包时指定 `--english-margin "$D/short.bin"`。听写不需要这些训练目录。
 
+### 每位读者再加四条训练录音
+
+沿用同一个 100 小时声学模型。把原先按散列选出的 3,684 条录音也用于估计换词和增删词代价，新增 128,483 个训练词。两种取样没有重叠录音。按读者分成五折，同一个人的 6 条录音始终在同一折。14 句未启用适配的录音保留原始输出并照常计分。
+
+| 训练交叉验证 | 录音 | 词数 | 词类重排错词 | 加入 212 字节规则后错词 |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 1,098 | 28,436 | 2,229 | 2,115 |
+| 1 | 1,146 | 29,825 | 2,477 | 2,374 |
+| 2 | 1,116 | 29,105 | 2,187 | 2,068 |
+| 3 | 1,146 | 29,487 | 2,371 | 2,264 |
+| 4 | 1,020 | 26,353 | 2,099 | 1,989 |
+| 合计 | 5,526 | 143,206 | 11,363 | 10,810 |
+
+上表的对照没有使用 212 字节系数。为单独判断扩大样本是否有益，固定 [50 MB 档开发候选](english-hl-compact.csv)和 23,000,000 字节剪枝预算，再比较两种 212 字节文件。30 份解码输入中仅 `margin.bin` 不同。
+
+| 训练录音 | probe 错词 | select 错词 | 总 WER | 句均 WER | 全对句数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 仅 1,842 条短句，mid23 | 636 | 938 | 7.7149% | 8.2694% | 421 |
+| 全部 5,526 条，long_margin | 655 | 939 | 7.8130% | 8.3595% | 423 |
+
+增加训练样本后净增 20 错，40 位开发读者配对重抽样的 WER 增幅 95% 区间为 0.0050 至 0.1877 个百分点。保留短句版。以下命令接续上文已有的 `short-search`，新增系数文件的 SHA-256 为 `7b6f4df2c354d36995fd3de8c30e312bffd20a775f9aeec15a5ba8062e794598`。
+
+```sh
+set -e
+D=runs/english-hl
+.venv/bin/python -m experiments.asr.kaldi_rank_sample "$D/audio" "$D/four"
+.venv/bin/python -m experiments.asr.kaldi_margin_fit \
+  "$D/curve-cache/kaldi" "$D/pooled.bin" --stage decode --jobs 2 \
+  --source "$D/four" "$D/four-search"
+.venv/bin/python -m experiments.asr.kaldi_margin_fit \
+  "$D/curve-cache/kaldi" "$D/pooled.bin" --stage fit --jobs 2 \
+  --source "$D/short" "$D/short-search" --source "$D/four" "$D/four-search"
+```
+
 ### 固定原始候选后复测
 
-用上面的 212 字节系数，在原 100 小时声学模型和 3,900 万条短语上重跑整条重排流程。两组均在上文 `curve_single` 的基础上只增加 `--english-margin`，沿用原始搜索。表内的 `short_margin` 只保留逐句编辑次数。按 40 位读者重抽样的 WER 降幅区间都包含零。
+用 1,842 句短句估计的 212 字节系数，在原 100 小时声学模型和 3,900 万条短语上重跑整条重排流程。两组均在上文 `curve_single` 的基础上只增加 `--english-margin`，沿用原始搜索。表内的 `short_margin` 只保留逐句编辑次数。按 40 位读者重抽样的 WER 降幅区间都包含零。
 
 | 开发录音 | 修正前错词 | 修正后错词 | 修正后 WER | 修正后句均 WER | 整句全对 | 降幅的 95% 区间，百分点 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
