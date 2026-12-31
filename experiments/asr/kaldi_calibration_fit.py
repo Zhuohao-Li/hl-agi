@@ -62,7 +62,11 @@ def _nbest(root, split):
             """,
             work,
         )
-        hyp, graph, ac = (kaldi_score._keyed(work / name) for name in ("hyp", "graph", "ac"))
+        return _read_nbest(work)
+
+
+def _read_nbest(work):
+    hyp, graph, ac = (kaldi_score._keyed(work / name) for name in ("hyp", "graph", "ac"))
     if hyp.keys() != graph.keys() or hyp.keys() != ac.keys():
         raise ValueError("Mismatched N-best archives")
     rows = defaultdict(list)
@@ -70,6 +74,8 @@ def _nbest(root, split):
         utt, rank = key.rsplit("-", 1)
         if int(rank) != len(rows[utt]) + 1:
             raise ValueError("Missing N-best candidate")
+        if len(graph[key]) != 1 or len(ac[key]) != 1:
+            raise ValueError("Expected one graph and one acoustic cost")
         rows[utt].append((tuple(map(int, words)), float(graph[key][0]), float(ac[key][0])))
     return rows
 

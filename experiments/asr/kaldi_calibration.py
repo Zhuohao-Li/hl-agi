@@ -166,8 +166,8 @@ def _lex(lang, words):
     return features
 
 
-def _calibrate(lines, lm, lex):
-    """Accept expanded compact lattices after removal of transition alignments."""
+def _calibrate(lines, lm, lex, *, lm_only=False):
+    """Apply class costs before N-best fitting, or also the arc weights at inference."""
     bos, eos, language = lm
     history = {0: (bos,)}
     finals = set()
@@ -197,7 +197,8 @@ def _calibrate(lines, lm, lex):
                 raise ValueError("Invalid lattice arc")
             if word:
                 seq += (word,)
-                lexical = sum(a * b for a, b in zip(w[7:], lex(word), strict=True))
+                if not lm_only:
+                    lexical = sum(a * b for a, b in zip(w[7:], lex(word), strict=True))
             if history.setdefault(dest, seq[-3:]) != seq[-3:]:
                 raise ValueError("Ambiguous four-gram history")
             if not word:
@@ -209,10 +210,11 @@ def _calibrate(lines, lm, lex):
             graph += delta
         else:
             lp, uni, bi, tri, bo = scores
-        shift = w[0] * graph + w[1] * (graph + lp) + w[2] * lp
-        shift += w[3] * uni + w[4] * bi + w[5] * tri + w[6] * bo + lexical
-        graph += 1.5 * shift
-        ac *= 1.0 + 1.5 * w[0]
+        if not lm_only:
+            shift = w[0] * graph + w[1] * (graph + lp) + w[2] * lp
+            shift += w[3] * uni + w[4] * bi + w[5] * tri + w[6] * bo + lexical
+            graph += 1.5 * shift
+            ac *= 1.0 + 1.5 * w[0]
         yield "\t".join(fields) + f"\t{graph:.9g},{ac:.9g},\n"
     if not finals:
         raise ValueError("Missing lattice final state")

@@ -98,6 +98,35 @@ def test_arc_sum_matches_training_features_including_eos(recipe, ids):
     assert graph / 1.5 + ac / 22.5 == pytest.approx(expected, abs=1e-7)
 
 
+def test_lm_only_moves_the_graph_cost_once_and_preserves_acoustic_cost():
+    seen = []
+
+    def context(seq):
+        seen.append(seq)
+        return -7, -4, -6, -6.5, -2, -0.5
+
+    arcs = ["0 1 0 2,3,", "1 2 7 5,6,", "2"]
+    rows = list(rank._calibrate(arcs, (4, 8, context), None, lm_only=True))
+    assert seen == [(4, 7), (4, 7, 8)]
+    assert [row.split()[-1] for row in rows] == ["2,3,", "4.5,6,", "-0.5,0,"]
+
+
+def test_read_nbest_checks_all_costs_and_ranks(tmp_path):
+    for name, scores in (("hyp", "4 7"), ("graph", "1"), ("ac", "9")):
+        (tmp_path / name).write_text(f"a-1 {scores}\n")
+    assert fit._read_nbest(tmp_path) == {"a": [((4, 7), 1.0, 9.0)]}
+    (tmp_path / "ac").write_text("a-1 2 3\n")
+    with pytest.raises(ValueError, match="one graph"):
+        fit._read_nbest(tmp_path)
+    (tmp_path / "ac").write_text("a-2 9\n")
+    with pytest.raises(ValueError, match="Mismatched"):
+        fit._read_nbest(tmp_path)
+    for name in ("hyp", "graph"):
+        (tmp_path / name).write_text("a-2 5\n")
+    with pytest.raises(ValueError, match="Missing N-best"):
+        fit._read_nbest(tmp_path)
+
+
 @pytest.mark.parametrize(
     "lines",
     [
