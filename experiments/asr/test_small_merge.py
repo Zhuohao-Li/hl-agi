@@ -92,3 +92,44 @@ def test_merge_is_offline_and_preserves_kaldi_topology(tmp_path):
     assert "small_merge" not in small_bundle.MODULES
     with pytest.raises(ValueError, match="english-gaussians"):
         small_bundle.build(tmp_path / "bad.pyz", 100, english_gaussians=23)
+
+
+@pytest.mark.parametrize("count,codec", [(0, "lattice"), (True, "wiener"), (10, "relative")])
+def test_invalid_mandarin_merge_is_rejected_before_reading_models(tmp_path, count, codec):
+    from experiments.asr import small_bundle
+
+    with pytest.raises(ValueError, match="mandarin-gaussians"):
+        small_bundle.build(
+            tmp_path / "bad.pyz", 100, mandarin_gaussians=count, mandarin_codec=codec
+        )
+
+
+def test_gaussian_budgets_are_specific_to_the_primary_model(tmp_path, monkeypatch):
+    from experiments.asr import small_bundle, small_en, small_graph, small_zh
+
+    targets = {}
+
+    def acoustic(name, *args, gaussians):
+        targets[name] = gaussians
+        return b"model"
+
+    monkeypatch.setattr(
+        small_bundle.small_recipes, "pack", lambda src, dest: dest.mkdir(parents=True)
+    )
+    for module in (small_en, small_graph, small_zh):
+        monkeypatch.setattr(module, "pack", lambda *args, **kwargs: None)
+    monkeypatch.setattr(small_bundle, "_acoustic", acoustic)
+    small_bundle.build(
+        tmp_path / "dual.pyz",
+        1,
+        adapted=False,
+        english_codec="wiener",
+        english_step=190,
+        english_si_step=420,
+        english_gaussians=60000,
+        mandarin_codec="lattice",
+        mandarin_step=250,
+        mandarin_si_step=540,
+        mandarin_gaussians=50000,
+    )
+    assert targets == {"en": 60000, "zh": 50000, "tree": None}

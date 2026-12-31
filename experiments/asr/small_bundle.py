@@ -298,6 +298,7 @@ def build(
     english_weight_bits=None,
     mandarin_step=None,
     mandarin_codec="relative",
+    mandarin_gaussians=None,
     mandarin_si_step=None,
     mandarin_weight_bits=None,
     english_curvature=False,
@@ -376,14 +377,16 @@ def build(
         calibration not in ("single", "fast") or lexicon is None or not adapted
     ):
         raise ValueError("English calibration requires an expanded lexicon and speaker bases")
-    if english_gaussians is not None and (
-        type(english_gaussians) is not int
-        or english_gaussians < 1
-        or english_codec not in ("lattice", "wiener")
+    for lang, count, codec in (
+        ("english", english_gaussians, english_codec),
+        ("mandarin", mandarin_gaussians, mandarin_codec),
     ):
-        raise ValueError(
-            "--english-gaussians requires a positive count and a lattice or wiener codec"
-        )
+        if count is not None and (
+            type(count) is not int or count < 1 or codec not in ("lattice", "wiener")
+        ):
+            raise ValueError(
+                f"--{lang}-gaussians requires a positive count and a lattice or wiener codec"
+            )
     settings = {
         "en": _precision(
             "english", english_step, english_si_step, english_weight_bits, english_codec
@@ -404,6 +407,8 @@ def build(
         small_recipes.pack(BASE / "source", assets / "recipes")
         (assets / "acoustic").mkdir()
         fits = {"en": mmi, "zh": mmi_zh}
+        # The secondary Mandarin tree has a different state inventory.
+        budgets = {"en": english_gaussians, "zh": mandarin_gaussians}
         for name in small_run.ROOTS:
             if name == "tree" and single_zh:
                 continue
@@ -414,7 +419,7 @@ def build(
                 sat,
                 fits.get(name),
                 precision,
-                gaussians=english_gaussians if name == "en" else None,
+                gaussians=budgets.get(name),
             )
             (assets / "acoustic" / f"{name}.sat").write_bytes(data)
             if adapted:
@@ -578,11 +583,11 @@ if __name__ == "__main__":
             choices=(15, 16),
             help="Round common mixture weights",
         )
-    parser.add_argument(
-        "--english-gaussians",
-        type=int,
-        help="Merge similar English components in both acoustic models before lattice coding",
-    )
+        parser.add_argument(
+            f"--{language}-gaussians",
+            type=int,
+            help="Merge components in the primary SAT and alignment models before lattice coding",
+        )
     parser.add_argument(
         "--english-guide",
         action="store_true",
@@ -681,6 +686,7 @@ if __name__ == "__main__":
         english_weight_bits=args.english_weight_bits,
         mandarin_step=args.mandarin_step,
         mandarin_codec=args.mandarin_codec,
+        mandarin_gaussians=args.mandarin_gaussians,
         mandarin_si_step=args.mandarin_si_step,
         mandarin_weight_bits=args.mandarin_weight_bits,
         english_curvature=args.english_curvature,
