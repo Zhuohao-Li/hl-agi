@@ -39,6 +39,7 @@ def test_development_baseline_uses_the_same_recordings_and_character_counts():
         ("merge55", 49, 183, 74, 10.7957),
         ("merge55_coarse", 51, 184, 72, 10.8288),
         ("merge575", 49, 180, 71, 10.6861),
+        ("pair575", 49, 188, 71, 11.0290),
     ],
 )
 def test_compact_mandarin_development_counts(key, validation, confirm, exact, mean):
