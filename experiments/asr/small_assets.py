@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -24,6 +25,10 @@ def inspect(work, flags):
                     raise ValueError(f"External decoder link: {name}")
                 records.append([name, "link", target.relative_to(work).as_posix()])
             elif file.is_file() and file.name != ".DS_Store":
+                # A non-executable command can silently fall through to the
+                # host PATH. All WSJ scripts are installed with mode 0755.
+                if name.startswith("recipes/egs/wsj/s5/") and not os.access(file, os.X_OK):
+                    raise ValueError(f"Decoder script is not executable: {name}")
                 stat = file.stat()
                 identity = stat.st_dev, stat.st_ino
                 if identity not in seen:

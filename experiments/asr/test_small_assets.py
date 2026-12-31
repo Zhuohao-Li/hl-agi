@@ -16,6 +16,19 @@ def seal(work, key="original"):
     return marker
 
 
+def test_missing_execution_permission_cannot_select_host_command(tmp_path):
+    script = tmp_path / "recipes/egs/wsj/s5/utils/run.pl"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/usr/bin/env perl\n")
+    script.chmod(0o755)
+    (tmp_path / "recipes/COPYING").write_text("license text")
+    seal(tmp_path)
+    small_assets.verify(tmp_path, "original")
+    script.chmod(0o644)
+    with pytest.raises(ValueError, match="not executable.*run.pl"):
+        small_assets.verify(tmp_path, "original")
+
+
 def test_verify_cache_from_isolated_zipapp(tmp_path):
     app, work = tmp_path / "app.pyz", tmp_path / "ready"
     assets = tmp_path / "assets"
