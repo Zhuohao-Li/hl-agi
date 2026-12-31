@@ -104,7 +104,13 @@ def _runtime_modules(assets, *, joint=False):
 
 def _write(app, assets, *, max_bytes=None):
     """Store the sources verbatim and reject a package even one byte over budget."""
-    from . import small_graph_storage, small_storage, small_zh_full, small_zh_joint
+    from . import (
+        small_en_entropy,
+        small_graph_storage,
+        small_storage,
+        small_zh_full,
+        small_zh_joint,
+    )
 
     joint = small_zh_joint.store(assets) or small_zh_full.store(assets)
     with ZipFile(app, "w") as z:
@@ -123,6 +129,8 @@ def _write(app, assets, *, max_bytes=None):
                     z.writestr(ZipInfo(name), joint[name])
                     continue
                 content = small_graph_storage.store(name, f.read_bytes(), assets)
+                if name == "en_lm/english.lm":
+                    content = small_en_entropy.repack(content)
                 z.writestr(ZipInfo(name), small_storage.store(name, content))
     counts = small_run.sizes(app)
     if max_bytes is not None and counts.total() >= max_bytes:

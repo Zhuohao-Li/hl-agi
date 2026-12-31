@@ -281,6 +281,11 @@ def encode_body(levels, ranked, q=4, *, compact=False, lanes=512):
 def decode_body(f, unigrams, ranked, *, lanes=512):
     """Restore the levels needed for Kaldi's breadth-first state layout."""
     q = struct.unpack("<B", f.read(1))[0]
+    if q & _FOLDED:
+        if not 1 <= q & 63 <= 8:
+            raise ValueError("Invalid English quantization")
+        context = _Context(unigrams, ranked, q & 63)
+        return [unigrams, *(_fold(context, f, k, 256 if q & 128 else 1024) for k in (2, 3, 4))]
     decode = partial(_decode, block=lanes) if q & 128 else _decode
     q &= 127
     if not 1 <= q <= 8:
@@ -290,3 +295,169 @@ def decode_body(f, unigrams, ranked, *, lanes=512):
     for k in range(2, 5):
         levels.append(_unpack(context, f, k == 4, decode))
     return levels
+
+
+# Bit 6 of the quantizer selects the deployment-only predictive integer stream.
+# The original encoder determines phrase capacity before any of these changes.
+_FOLDED = 64
+
+
+def _width(x):
+    return np.log2(np.maximum(x, 1)).astype("i4")
+
+
+def _field(stream, context, value, lanes, *, bits=0):
+    """Keep the leading one and a few mantissa bits. Pack the remainder by plane."""
+    if not len(context):
+        return np.empty(0, "i4")
+    if value is not None:
+        if bits:
+            shift = (_width(value) - bits).clip(min=0)
+            token = (value >> shift) + (shift << bits)
+        else:
+            token = value
+        block = _encode(token, context, block=lanes)
+        stream.write(struct.pack("<I", len(block)) + block)
+        if bits:
+            for i in range(shift.max()):
+                stream.write(np.packbits((value[shift > i] >> i) & 1).tobytes())
+        return value
+
+    n = int.from_bytes(stream.read(4), "little")
+    block = stream.read(n)
+    if n < 4 or len(block) != n:
+        raise ValueError("Truncated entropy block")
+    token = _decode(block, context, block=lanes).astype("i4")
+    if not bits:
+        return token
+    shift = ((token >> bits) - 1).clip(min=0)
+    if shift.max() > (12 if bits == 3 else 14):
+        raise ValueError("Oversized rank")
+    value = (token - (shift << bits)) << shift
+    for i in range(shift.max()):
+        mask = shift > i
+        size = int(mask.sum())
+        data = stream.read((size + 7) // 8)
+        if len(data) * 8 < size:
+            raise ValueError("Truncated rank")
+        value[mask] += np.unpackbits(np.frombuffer(data, "u1"), count=size).astype("i4") << i
+    return value
+
+
+def _fold(context, stream, order, lanes, level=None):
+    """Fold counts and rank gaps, keeping all original costs and backoffs."""
+    encode = level is not None
+    compact = lanes == 256
+    count = None
+    if encode:
+        rank, prob, count, bow = level
+    # An inexpensive history frequency proxy combines conditional surprisal
+    # with the log number of continuations at the preceding level.
+    degree = context.degree()
+    d = _width(degree)
+    parent = context.previous * 4 // context.q
+    if order == 2:
+        bucket = parent.clip(0, 63)
+    else:
+        bucket = (parent - 3 * _width(context.count)[context.owner] + 48).clip(0, 127) // 2
+        if not compact:
+            bucket = bucket * 4 + d // 4
+    count = _field(stream, bucket, count, lanes, bits=2)
+    if count.max() > len(context.unigram) or not 0 < int(count.sum()) <= 100_000_000:
+        raise ValueError("Invalid English level size")
+    active = count > 0
+    c = _width(count)
+    bucket = 8 * c + d // 2
+    bo = np.zeros_like(count)
+    backoff = np.rint(-4 * bow[active]).astype("i4") + 16 if encode else None
+    bo[active] = _field(stream, bucket[active], backoff, lanes) - 16
+
+    owner = _owners(count)
+    starts = np.cumsum(count, dtype="i4") - count
+    pos = np.arange(len(owner), dtype="i4") - starts[owner]
+    # Suffix lists shrink with order. Condition on the available list and
+    # progress through the row without transmitting each 16-bit gap as two bytes.
+    if compact:
+        groups = (c, (d // 3) * 8 + c // 2, d)[order - 2]
+        bins = 8 if order == 2 else 4
+    else:
+        groups = (d // 2) * 16 + c
+        bins = 8
+    bucket = groups[owner] * bins + pos * bins // count[owner]
+    gap = None
+    if encode:
+        index, lower, suffix = context.coordinates(owner, rank, degree)
+        if order > 2:
+            index = index[_ordered(owner, index, 17)]
+        gap = np.diff(index, prepend=np.int32(0)) - 1
+        gap[starts[active]] = index[starts[active]]
+        del index
+    gap = _field(stream, bucket, gap, lanes, bits=2)
+    if not encode:
+        x = np.cumsum(gap + 1, dtype="i4")
+        x -= np.repeat(np.where(starts, x[starts - 1], 0), count) + 1
+        rank, lower, suffix = context.recover(owner, degree, x)
+        if order > 2:
+            by_word = _ordered(owner, rank, 16)
+            rank, lower, suffix = rank[by_word], lower[by_word], suffix[by_word]
+        if np.any((rank[1:] <= rank[:-1]) & (owner[1:] == owner[:-1])):
+            raise ValueError("Repeated English continuation")
+    del pos, gap, bucket, degree
+    # Merging sparse bins avoids spending more on frequency tables than we
+    # gain by distinguishing tiny changes in the suffix cost.
+    if compact:
+        band = c if order == 2 else c * 4 + (bo // 2).clip(0, 3)
+        bucket = band[owner] * 16 + (lower // 4).clip(0, 15)
+    else:
+        band = c * 8 + bo.clip(0, 7)
+        bucket = band[owner] * 32 + lower.clip(0, 31)
+    cost = np.rint(-context.q * prob).astype("i4") if encode else None
+    cost = _field(stream, bucket, cost, lanes)
+    if order < 4:
+        context.index(count, owner, rank, cost, suffix)
+    if not encode:
+        return rank.astype("u2"), -cost.astype("f4") / context.q, count, (-bo).astype("f4") / 4
+
+
+def repack(data):
+    """Re-encode only a complete entropy LM, after pruning and quantization."""
+    import bz2
+
+    from . import small_en
+
+    if data[:4] not in (b"EN4D", b"EN4J") or len(data) < 65536:
+        return data
+    implicit = data.startswith(b"EN4J")
+    source = BytesIO(data)
+    source.seek(36)
+    info = source.read(small_en._INFO.size)
+    source.read(4)
+    first = small_en._decode(source, 0, bz2.decompress)
+    ranked = (
+        small_en._implicit_rank(info, *first[:2])
+        if implicit
+        else np.frombuffer(source.read(2 * len(first[0])), "<u2")
+    )
+    head = data[: source.tell()]
+    tag = data[len(head)]
+    if tag & _FOLDED:
+        return data
+    levels = decode_body(source, first, ranked, lanes=128 if implicit else 512)
+    if source.read(1):
+        raise ValueError("Trailing English model data")
+    context = _Context(first, ranked, tag & 127)
+    body = BytesIO()
+    body.write(bytes([tag | _FOLDED]))
+    for order in (2, 3, 4):
+        _fold(context, body, order, 256 if tag & 128 else 1024, levels[order - 1])
+    encoded = head + body.getvalue()
+    if len(encoded) >= len(data):
+        return data
+    # Extra graph costs are bound to G.carpa, including the float sign bits.
+    body.seek(0)
+    check = decode_body(body, first, ranked)
+    for old, new in zip(levels[1:], check[1:], strict=True):
+        for x, y in zip(old, new, strict=True):
+            if not np.array_equal(x.view("u1"), y.view("u1")):
+                raise ValueError("English storage changed the language model")
+    return encoded
