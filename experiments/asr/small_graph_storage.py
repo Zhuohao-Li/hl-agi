@@ -197,6 +197,11 @@ def restore_graphs(assets):
 
                 small_zh_joint.restore(assets)
                 continue
+            if name == "zh_graph/graph.xz" and data.startswith(b"GSH4"):
+                from . import small_zh_full
+
+                small_zh_full.restore(assets)
+                continue
             original = restore(name, data, assets)
             if original is not data:
                 path.write_bytes(original)

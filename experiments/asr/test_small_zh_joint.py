@@ -3,6 +3,8 @@
 import hashlib
 import lzma
 import struct
+import subprocess
+import sys
 from collections import Counter
 from io import BytesIO
 from zipfile import ZipFile
@@ -14,12 +16,13 @@ from experiments.asr import (
     small_bundle,
     small_graph_storage,
     small_zh,
+    small_zh_full,
     small_zh_joint,
     small_zh_prior,
 )
 
 
-def _seeds():
+def _seeds(*, dense=False):
     labels = ["<eps>", "<unk>", "一", "二", "三", "四", "#0", "<s>", "</s>"]
     words = {word: i for i, word in enumerate(labels)}
     text = "".join(f"{word} {i}\n" for word, i in words.items()).encode()
@@ -44,6 +47,10 @@ def _seeds():
         b"HLG1ZH" + bytes(32) + b"".join(struct.pack("<I", len(p)) + p for p in pieces)
     )
     # Additional text contributes n-grams absent from the speech graph.
+    if dense:
+        training = [line for line, n in rows.items() for _ in range(n)]
+        full = small_zh.lm._counts([*training, "一四四四", "二二三四", "二", "二", ""], words)
+        return graph, small_zh.MAGIC + hashlib.sha256(text).digest() + small_zh._encode(full, words)
     full = small_zh.lm._counts([*rows, "一四四四", "二二三四"], words)
     tables = [(keys, np.zeros(len(keys), "i8")) for keys, _ in full]
     lm = small_zh.MAGIC + hashlib.sha256(text).digest() + small_zh._encode(tables, words)
@@ -123,3 +130,66 @@ def test_optional_bundle_keeps_rans_for_plain_english(tmp_path, monkeypatch):
         assert "experiments/asr/small_zh_joint.py" in z.namelist()
         assert "experiments/asr/small_en_entropy.py" in z.namelist()
         assert all(z.read(name) == value for name, value in packed.items())
+
+
+def test_full_fourgram_flow_roundtrips_initial_histories_and_speech_counts(tmp_path):
+    original = _seeds(dense=True)
+    graph, seed = small_zh_full.pack(*original)
+    assert small_zh_full.unpack(graph, seed) == original
+    names = small_zh_joint.NAMES[:2]
+    for name, content in zip(names, (graph, seed), strict=True):
+        path = tmp_path / name
+        path.parent.mkdir()
+        path.write_bytes(content)
+    small_graph_storage.restore_graphs(tmp_path)
+    assert tuple((tmp_path / name).read_bytes() for name in names) == original
+    with pytest.raises(ValueError, match="Trailing"):
+        small_zh_full.unpack(graph, seed + b"\0")
+    with pytest.raises(ValueError, match="checksum"):
+        small_zh_full.unpack(graph[:4] + bytes(32) + graph[36:], seed)
+    with pytest.raises(ValueError, match="Mismatched"):
+        small_zh_full.unpack(graph, original[1])
+
+
+def test_full_flow_rejects_unbalanced_counts_and_keeps_sparse_seeds(tmp_path):
+    frames = np.array([1, 2, 3])
+    vocab = {"<s>": 1, "</s>": 3, "x": 0, "y": 2}
+    history = np.array([16, 0, 3])
+    with pytest.raises(ValueError, match="Nonconserving"):
+        small_zh_full._frequencies(
+            BytesIO(), vocab, history, np.array([0, 1, 1]), np.array([1, 1, 2]), frames
+        )
+    sparse = _seeds()
+    _write(tmp_path, sparse)
+    assert small_zh_full.store(tmp_path) == {}
+    assert "small_zh_full" not in small_bundle._runtime_modules(tmp_path, joint=True)
+
+
+def test_full_flow_in_zipapp_has_every_required_decoder(tmp_path, monkeypatch):
+    root = tmp_path / "seeds"
+    original = _seeds(dense=True)
+    encoded = dict(zip(small_zh_joint.NAMES[:2], small_zh_full.pack(*original), strict=True))
+    for name, value in zip(encoded, original, strict=True):
+        path = root / name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(value)
+    assert not small_zh_full.store(root)  # The synthetic case is too small to benefit.
+    monkeypatch.setattr(small_zh_full, "store", lambda root: encoded)
+    app = tmp_path / "app.pyz"
+    small_bundle._write(app, root)
+    with ZipFile(app) as z:
+        for name in ("small_zh_full", "small_zh_joint", "small_en_entropy"):
+            assert f"experiments/asr/{name}.py" in z.namelist()
+        assert "experiments/asr/small_zh_prior.py" not in z.namelist()
+        assert all(z.read(name) == value for name, value in encoded.items())
+        for name in encoded:
+            z.extract(name, tmp_path / "copy")
+    command = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from experiments.asr.small_graph_storage import restore_graphs
+restore_graphs(Path("copy"))
+"""
+    subprocess.run([sys.executable, "-I", "-c", command, str(app)], check=True, cwd=tmp_path)
+    assert tuple((tmp_path / "copy" / name).read_bytes() for name in encoded) == original

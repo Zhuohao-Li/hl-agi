@@ -13,7 +13,7 @@ from io import BytesIO
 import numpy as np
 
 from . import small_en_entropy as ans
-from . import small_graph, small_zh, small_zh_prior
+from . import small_graph, small_zh
 
 NAMES = ("zh_graph/graph.xz", "zh_lm/suffix.kn", "zh_lm/prior.xz")
 MAGIC = b"GSH3"
@@ -232,6 +232,8 @@ def _digest(graph, seed, prior):
 
 def pack(graph, seed, prior):
     """Encode three ordinary deployment seeds. No dictionaries or training files."""
+    from . import small_zh_prior
+
     raw = lzma.decompress(graph)
     words, head, counts = _graph(raw, seed)
     if len(prior) < 38 or not prior.startswith(small_zh_prior.MAGIC + small_zh_prior._digest(seed)):
@@ -287,6 +289,8 @@ def unpack(graph, seed, prior):
 
 def store(assets):
     """Keep the legacy path for ordinary or non-reversible model combinations."""
+    from . import small_zh_prior
+
     paths = [assets / name for name in NAMES]
     if any(p.parent.is_symlink() or p.is_symlink() or not p.is_file() for p in paths):
         return {}

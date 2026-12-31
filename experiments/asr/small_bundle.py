@@ -37,6 +37,7 @@ MODULES = (
     "small_sat_storage",
     "small_storage",
     "small_zh",
+    "small_zh_full",
     "small_zh_joint",
     "small_zh_prior",
 )
@@ -66,6 +67,8 @@ def _runtime_modules(assets, *, joint=False):
             omit.add("kaldi_syntax")
     if not (assets / "zh_lm" / small_zh.PRIOR).is_file():
         omit.add("small_zh_prior")
+    if not joint or "small_zh_prior" not in omit:
+        omit.add("small_zh_full")
     if not joint:
         omit.add("small_zh_joint")
         if prefix(assets / "en_lm/english.lm") in (b"EN4A", b"EN4B"):
@@ -101,9 +104,9 @@ def _runtime_modules(assets, *, joint=False):
 
 def _write(app, assets, *, max_bytes=None):
     """Store the sources verbatim and reject a package even one byte over budget."""
-    from . import small_graph_storage, small_storage, small_zh_joint
+    from . import small_graph_storage, small_storage, small_zh_full, small_zh_joint
 
-    joint = small_zh_joint.store(assets)
+    joint = small_zh_joint.store(assets) or small_zh_full.store(assets)
     with ZipFile(app, "w") as z:
         z.writestr(ZipInfo("__main__.py"), b"from experiments.asr.small_run import main\nmain()\n")
         for pkg in ("experiments", "experiments/asr"):
