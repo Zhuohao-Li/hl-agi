@@ -74,6 +74,15 @@ def _digest(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
+def _native(primary, lang):
+    """Locate the embedded decoder for this model, also during score-only verification."""
+    release = primary.absolute().parents[len(Path(PRIMARY[lang]).parts)]
+    marker = release / ".ready"
+    if marker.is_file() and "native" in marker.read_text().split()[1:]:
+        return release / "native"
+    return None
+
+
 def _inputs(models, data, nj, lang):
     """Bind every acoustic search to the actual graph, SAT parameters and feature bytes."""
     paths = {
@@ -81,6 +90,11 @@ def _inputs(models, data, nj, lang):
     }
     if (data / "source.sha256").is_file():
         paths["source.sha256"] = data / "source.sha256"
+    if native := _native(models["primary"], lang):
+        from . import small_native
+
+        for name in (small_native.BIN, small_native.LIB):
+            paths[f"native/{name}"] = native / name
     for name in ("feats.scp", "cmvn.scp"):
         for line in (data / name).read_text().splitlines():
             ark, offset = line.split(maxsplit=1)[1].rsplit(":", 1)
@@ -202,6 +216,8 @@ def _reuse_first_pass(previous, work, role, record):
     old = _read_search(previous)
     if any(old.get(k) != record.get(k) for k in ("lang", "split", "nj", "protocol")):
         raise ValueError("Incompatible first pass")
+    if any(k.startswith("native/") and k not in record["files"] for k in old["files"]):
+        raise ValueError("First-pass decoder mismatch")
     for key, digest in record["files"].items():
         if old["files"].get(key) != digest:
             raise ValueError("First-pass model or feature mismatch")
@@ -320,14 +336,12 @@ def _search(
                 kaldi_refresh.link(feature_cache, work / "per-wav")
             elif not feature_cache.samefile(work / "per-wav"):
                 raise ValueError("Wrong independent feature cache")
-        marker = base.parent / ".ready"
-        embedded = marker.is_file() and "native" in marker.read_text().split()[1:]
         data = kaldi_independent.prepare(
             data,
             work / "per-wav",
             models["primary"] / "conf/mfcc.conf",
             pitch_config=models["primary"] / "conf/pitch.conf" if lang == "zh" else None,
-            native=base.parent / "native" if embedded else None,
+            native=_native(models["primary"], lang),
             reuse=stage == "score" or first_pass is not None or feature_cache is not None,
         )
     if sessions:

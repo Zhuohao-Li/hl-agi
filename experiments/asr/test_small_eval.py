@@ -333,6 +333,34 @@ def test_individual_features_require_isolated_audio(tmp_path, monkeypatch, langu
         bench.recognize(*args, nj=1, sessions=True, per_wav=True)
 
 
+def embedded_tools(base):
+    from experiments.asr import small_native
+
+    (base.parent / ".ready").write_text("package en zh native assets=example\n")
+    for name in (small_native.BIN, small_native.LIB):
+        path = base.parent / "native" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+@pytest.mark.parametrize("change", ["bin/hl-kaldi", "lib/libfst.26.dylib", "host"])
+def test_search_binds_decoder_even_for_cached_batch_features(
+    tmp_path, monkeypatch, language, change
+):
+    base, lang, split, old = setup(tmp_path, language, monkeypatch)
+    embedded_tools(base)
+    bench.recognize(base, lang, split, old, nj=1, stage="decode")
+    if change == "host":
+        (base.parent / ".ready").write_text("package en zh assets=example\n")
+    else:
+        (base.parent / "native" / change).write_text("different decoder")
+    with pytest.raises(ValueError, match="Changed"):
+        bench.recognize(base, lang, split, old, nj=1, stage="score")
+    with pytest.raises(ValueError, match="First-pass"):
+        bench.recognize(base, lang, split, tmp_path / "retry", nj=1, first_pass=old, stage="decode")
+
+
 @pytest.mark.parametrize("language", ["zh", "en"])
 @pytest.mark.parametrize("embedded", [False, True])
 def test_individual_features_must_match_in_all_stages(tmp_path, monkeypatch, language, embedded):
@@ -342,7 +370,7 @@ def test_individual_features_must_match_in_all_stages(tmp_path, monkeypatch, lan
     calls = []
 
     if embedded:
-        (base.parent / ".ready").write_text("package en zh native assets=example\n")
+        embedded_tools(base)
 
     def extract(data, target, config, *, pitch_config, reuse, native):
         assert native == (base.parent / "native" if embedded else None)
