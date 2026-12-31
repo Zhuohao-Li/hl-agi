@@ -15,7 +15,9 @@
 
 默认逐句独立识别。普通话已低于 12%，英文距低于 8% 还需少错 598 词。同人离线批量允许利用后续录音估计说话人变换，不能当作实时转写成绩。
 
-交付包共 99,909,910 字节，包含代码、配置和全部双语参数。另需 Python、NumPy、Kaldi 和 OpenFst 等运行环境。展开后的本机缓存约 1.66 GB，首次构图另需临时空间。
+上述基线包共 99,909,910 字节，包含代码、配置和全部双语参数。另需 Python、NumPy、Kaldi 和 OpenFst 等运行环境。展开后的本机缓存约 1.66 GB，首次构图另需临时空间。
+
+[50 MB 与 10 MB 双语实验](experiments/asr/COMPACT.md)把所需的 Kaldi 和 OpenFst 工具也装入单文件。查看[英文候选重排](experiments/asr/ENGLISH-HL.md)、[手写规则消融](experiments/asr/HL-ABLATIONS.md)和[逐条 WAV 测试记录](experiments/asr/compact-scores/README.md)，可区分开发时选用的样本和完整公开测试集。
 
 [最初小包](experiments/asr/SMALL.md) · [短句适配与扩词](experiments/asr/ADAPTED.md) · [四轮声学更新](experiments/asr/MMI.md) · [未压缩版](experiments/asr/OFFICIAL.md) · [模型与规则对照](experiments/asr/CORPUS.md) · [仅用历史录音适配](experiments/asr/OFFICIAL.md#短会话适配)
 
