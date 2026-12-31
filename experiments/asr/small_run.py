@@ -88,6 +88,13 @@ def prepare(app, work, langs, bin_dir, jobs=1):
             stream.seek(0)
             key = hashlib.file_digest(stream, "sha256").hexdigest()
             members = archive.namelist()
+            if any(name.startswith("native/") for name in members):
+                from . import small_native
+
+                if bin_dir is not None:
+                    raise ValueError("The bundled speech tools cannot be overridden by --bin")
+                bin_dir = small_native.unpack(archive, work / "native")
+            bin_dir = (bin_dir or Path(".cache/kaldi/env/bin")).resolve()
             single = "zh" in langs and "zh_graph/single" in members
             if single:
                 if any(name.startswith("acoustic/tree.") for name in members):
@@ -164,7 +171,7 @@ def main():
         help="Adapt jointly across one speaker's full batch. Default: independent WAVs.",
     )
     for cmd in (setup, decode):
-        cmd.add_argument("--bin", type=Path, default=Path(".cache/kaldi/env/bin"))
+        cmd.add_argument("--bin", type=Path, help="External Kaldi tools for a package without them")
         cmd.add_argument("--jobs", type=int, choices=(1, 2, 3), default=1, help="Graph builds")
     args = p.parse_args()
     counts = sizes(app)
@@ -197,7 +204,7 @@ def _dispatch(app, args):
     def expand(work, langs):
         print("Building local search graphs. This can take several minutes.", file=sys.stderr)
         with diagnostics():
-            prepare(app, work, langs, args.bin.resolve(), args.jobs)
+            prepare(app, work, langs, args.bin, args.jobs)
 
     if args.command == "prepare":
         langs = [args.lang] if args.lang else list(LANGUAGES)

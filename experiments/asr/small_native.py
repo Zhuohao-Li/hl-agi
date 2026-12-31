@@ -1,0 +1,69 @@
+"""Restore the optional shared arm64 speech tools from a trusted zipapp."""
+
+import lzma
+import os
+import struct
+
+# All entry points share a single executable. Keep the names in the program
+# so a data file cannot register arbitrary commands on the recipe search path.
+KALDI = {
+    "bin": "add-self-loops ali-to-phones am-info copy-matrix make-h-transducer tree-info weight-silence-post",
+    "featbin": (
+        "apply-cmvn compose-transforms compute-cmvn-stats compute-kaldi-pitch-feats "
+        "compute-mfcc-feats copy-feats paste-feats process-kaldi-pitch-feats splice-feats transform-feats"
+    ),
+    "fstbin": (
+        "fstcomposecontext fstdeterminizestar fstisstochastic fstminimizeencoded "
+        "fstpushspecial fstrmepslocal fstrmsymbols fsttablecompose"
+    ),
+    "gmmbin": (
+        "gmm-est-basis-fmllr gmm-est-basis-fmllr-gpost gmm-est-fmllr gmm-est-fmllr-gpost "
+        "gmm-latgen-faster gmm-post-to-gpost gmm-rescore-lattice"
+    ),
+    "latbin": (
+        "lattice-add-penalty lattice-best-path lattice-combine lattice-compose lattice-copy "
+        "lattice-depth-per-frame lattice-determinize-pruned lattice-expand-ngram lattice-lmrescore "
+        "lattice-lmrescore-const-arpa lattice-mbr-decode lattice-rmali lattice-scale lattice-to-post"
+    ),
+    "lmbin": "arpa-to-const-arpa arpa2fst",
+}
+FST = ("fstarcsort", "fstconvert", "fstcompile", "fstproject")
+COMMANDS = tuple(word for group in KALDI.values() for word in group.split()) + FST
+BIN = "bin/hl-kaldi"
+LIB = "lib/libfst.26.dylib"
+LICENSES = ("licenses/Kaldi.COPYING", "licenses/OpenFst.COPYING", "licenses/NOTICES")
+PAYLOAD = (BIN + ".xz", LIB + ".xz", *LICENSES)
+
+
+def check_macho(data, name):
+    """Reject incompatible CPU architectures and swapped libraries or executables."""
+    if len(data) < 32:
+        raise ValueError(f"Truncated native tool {name}")
+    magic, cpu, _, kind = struct.unpack_from("<4I", data)
+    if (magic, cpu, kind) != (0xFEEDFACF, 0x0100000C, 2 if name == BIN else 6):
+        raise ValueError(f"Expected arm64 Mach-O for {name}")
+
+
+def unpack(archive, folder):
+    if os.uname().sysname != "Darwin" or os.uname().machine != "arm64":
+        raise ValueError("This native speech bundle requires Apple silicon macOS")
+    names = [n for n in archive.namelist() if n.startswith("native/")]
+    if sorted(names) != sorted("native/" + key for key in PAYLOAD):
+        raise ValueError("Incomplete or unexpected native speech tools")
+    folder.mkdir()
+    for key in PAYLOAD:
+        data = archive.read("native/" + key)
+        name = key.removesuffix(".xz")
+        if name != key:
+            data = lzma.decompress(data, format=lzma.FORMAT_XZ)
+            check_macho(data, name)
+        elif not data.strip():
+            raise ValueError("Missing native license text")
+        path = folder / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+    program = folder / BIN
+    program.chmod(0o755)
+    for word in COMMANDS:
+        (program.parent / word).symlink_to(program.name)
+    return program.parent

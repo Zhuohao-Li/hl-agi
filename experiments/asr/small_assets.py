@@ -12,7 +12,7 @@ def inspect(work, flags):
     records = []
     sizes = Counter()
     seen = {}
-    for folder in ("asr", "kaldi", "recipes"):
+    for folder in ("asr", "kaldi", "recipes", "native"):
         root = work / folder
         if root.is_symlink():
             raise ValueError(f"Linked decoder directory: {folder}")
@@ -35,8 +35,10 @@ def inspect(work, flags):
                         "final.mdl": "acoustic",
                         "final.alimdl": "acoustic",
                     }.get(file.name, "other")
-                    sizes[group] += stat.st_size
+                    sizes["native" if folder == "native" else group] += stat.st_size
                 records.append([name, stat.st_size, seen[identity]])
+                if folder == "native":
+                    records[-1].append(stat.st_mode & 0o111)
     digest = hashlib.sha256(json.dumps([flags, records], separators=(",", ":")).encode())
     return "assets=" + digest.hexdigest(), sizes
 
