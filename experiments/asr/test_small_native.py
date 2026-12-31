@@ -3,12 +3,14 @@
 import io
 import lzma
 import struct
+import subprocess
+import sys
 from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
 
-from experiments.asr import small_assets, small_run
+from experiments.asr import small_assets, small_bundle, small_native_pack, small_run
 from experiments.asr import small_native as native
 
 
@@ -94,3 +96,65 @@ def test_native_preparation_refuses_external_tools_or_wrong_architecture(tmp_pat
     with pytest.raises(ValueError, match="Apple silicon"):
         small_run.prepare(app, tmp_path / "cross", ["en"], None)
     assert not (tmp_path / "cross/.ready").exists()
+
+
+@pytest.fixture
+def inputs(tmp_path):
+    app = tmp_path / "base.pyz"
+    acoustic = tmp_path / "assets/acoustic"
+    acoustic.mkdir(parents=True)
+    for lang in ("en", "zh"):
+        (acoustic / (lang + ".sat")).write_bytes(b"model")
+    small_bundle._write(app, acoustic.parent)
+    tools = tmp_path / "tools"
+    for name, data in _files().items():
+        path = tools / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(data)
+    program = tools / native.BIN
+    for name in native.COMMANDS:
+        (program.parent / name).symlink_to(program.name)
+    return app, tools, tmp_path / "installed.pyz"
+
+
+def test_reuse_original_model_bytes_and_count_native_source_tools_and_licenses(inputs, apple):
+    app, tools, output = inputs
+    original = app.read_bytes()
+    counts = small_native_pack.pack(app, tools, output, 10_000_000)
+    assert output.stat().st_size == counts.total() > len(original) + counts["native"]
+    with ZipFile(app) as before, ZipFile(output) as after:
+        for path in before.namelist():
+            assert before.read(path) == after.read(path)
+        assert counts["native"] == sum(len(after.read("native/" + f)) for f in native.PAYLOAD)
+        for name in native.LICENSES:
+            assert after.read("native/" + name) == (tools / name).read_bytes()
+        native.unpack(after, tools.parent / "restore")
+    info = subprocess.check_output([sys.executable, "-I", output, "info"], cwd=tools, text=True)
+    assert f"native {counts['native']}\n" in info
+    assert info.endswith(f"total {counts.total()}\n")
+    assert app.read_bytes() == original
+    duplicate = tools.parent / "copy.pyz"
+    small_native_pack.pack(app, tools, duplicate, counts.total() + 1)
+    assert duplicate.read_bytes() == output.read_bytes()
+    with pytest.raises(ValueError, match="must be below"):
+        small_native_pack.pack(app, tools, duplicate, counts.total())
+    assert duplicate.read_bytes() == output.read_bytes()
+    with pytest.raises(ValueError, match="duplicate"):
+        small_native_pack.pack(output, tools, duplicate, 10_000_000)
+
+
+def test_guard_native_program_inputs(inputs):
+    app, tools, output = inputs
+    with pytest.raises(ValueError, match="separate"):
+        small_native_pack.pack(app, tools, app, 10_000_000)
+    with pytest.raises(ValueError, match="limit"):
+        small_native_pack.pack(app, tools, output, 0)
+    (tools / "bin/fstcompile").unlink()
+    with pytest.raises(ValueError, match="alias"):
+        small_native_pack.pack(app, tools, output, 10_000_000)
+    assert not output.exists()
+    with ZipFile(app, "w") as partial:
+        for path in ("__main__.py", "acoustic/en.sat", "acoustic/zh.sat"):
+            partial.writestr(path, b"data")
+    with pytest.raises(ValueError, match="Rebuild"):
+        small_native_pack.pack(app, tools, output, 10_000_000)
