@@ -66,3 +66,20 @@ uv run --no-project --python 3.12 --with pyarrow==21.0.0 \
 ```
 
 已有 [AISHELL-1 训练缓存](CORPUS.md)和此前[两个开发组](kaldi_confirm.py)时，增加 `--audit` 比较录音编号、PCM 和训练说话人。实测 2,400 条共 174,245,688 个采样点，均与 119,753 条训练侧录音及 156 条旧开发录音无相同 ID 或 PCM。40 位开发说话人与训练集没有交集。两批开发录音的说话人相同。
+
+## 在同一批候选上比较
+
+使用同一源码版本制作的[单树原生包](COMPACT.md#把语音工具装进同一个文件)，保留 `--single-zh --sparse-zh --refine-zh` 和 57,500 个高斯分量。对照包不带声调模板。以下命令假设已按前述步骤生成 `tone.bin` 和开发录音。若已准备缓存，可跳过 `prepare`。
+
+```sh
+set -e
+D=runs/tone-check
+P=runs/compact/asr.pyz
+W=runs/compact/cache
+.venv/bin/python -I "$P" prepare "$W"
+uv run --no-project --python 3.12 --with pyarrow==21.0.0 --with numpy==2.2.6 \
+  python -m experiments.asr.kaldi_tone_eval \
+  "$D" "$P" "$W" tone.bin "$D/contrast.csv" --jobs 4
+```
+
+[复核程序](kaldi_tone_eval.py)为每条录音单独提取特征，并用匿名编号分配独立的说话人变换。用原声学模型产生的路径做两次候选选择。只有适配通过时才允许声调规则改变结果。先确认不加声调时两次读取后验的输出逐字相同，再对两份完整预测计分。已完成搜索后可用同样的并发数、不同的输出文件名及 `--reuse` 复算。复用前会核对原始语音、特征、模型、词格和说话人变换。
