@@ -2,6 +2,8 @@
 
 import argparse
 import hashlib
+import os
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -51,7 +53,9 @@ def _graph(name, work, seeds, bin_dir):
     kaldi_setup.configure(root, lang, work / "recipes", bin_dir, inference=True)
     small_acoustic.unpack((seeds / "acoustic" / f"{name}.sat").read_bytes(), root / "exp/sat")
     graph = seeds / f"{lang}_graph"
-    if lang == "en" and (graph / small_lex.NAME).is_file():
+    if lang == "zh":
+        small_graph.mkgraph(root, root / "data/lang_dense")
+    elif (graph / small_lex.NAME).is_file():
         # Both grammars start with the same small vocabulary. Extend in lockstep
         # before composing the decoder, keeping the original n-gram IDs intact.
         folder = small_graph.unpack(graph, root, bin_dir, compile_graph=False)
@@ -77,6 +81,17 @@ def _graph(name, work, seeds, bin_dir):
         small_adapt.unpack(basis.read_bytes(), graph_dir / "basis.mat")
         if lang == "zh" and (graph / "refine").is_file():
             (graph_dir / "refine").touch()
+
+
+def _mandarin_inputs(work, seeds, bin_dir, *, secondary):
+    """Expand one checked grammar. Both acoustic trees compile their own HCLG."""
+    from . import small_graph
+
+    root = work / "kaldi" / ROOTS["zh"]
+    folder = small_graph.unpack(seeds / "zh_graph", root, bin_dir, compile_graph=False)
+    if secondary:
+        other = work / "kaldi" / ROOTS["tree"] / "data/lang_dense"
+        shutil.copytree(folder, other, copy_function=os.link)
 
 
 def prepare(app, work, langs, bin_dir, jobs=1):
@@ -127,6 +142,8 @@ def prepare(app, work, langs, bin_dir, jobs=1):
                         if restored is not data:
                             path.write_bytes(restored)
         small_graph_storage.restore_graphs(seeds)
+        if "zh" in names:
+            _mandarin_inputs(work, seeds, bin_dir, secondary="tree" in names)
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             tasks = [pool.submit(_graph, n, work, seeds, bin_dir) for n in names]
             for task in tasks:

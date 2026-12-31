@@ -203,7 +203,7 @@ def test_isolated_info_and_bad_wav_without_original_repo(tmp_path):
 
 @pytest.mark.parametrize("single", [False, True])
 def test_build_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd, single):
-    from experiments.asr import small_en, small_zh
+    from experiments.asr import small_assets, small_en, small_graph, small_zh
 
     app = tmp_path / "small.pyz"
     assets = _assets(tmp_path / "assets")
@@ -217,6 +217,15 @@ def test_build_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd, single
     small_bundle._write(app, assets)
     workspace = tmp_path / "work"
     seen = []
+    shared = workspace / "kaldi/context/zh/data/lang_dense"
+
+    def expand(source, root, bin_dir, *, compile_graph):
+        assert not compile_graph and not shared.exists()
+        assert (source / "graph.xz").is_file() and root / "data/lang_dense" == shared
+        (shared / "phones").mkdir(parents=True)
+        (shared / "phones/disambig.int").write_bytes(b"42")
+        (shared / "G.fst").write_bytes(b"grammar")
+        return shared
 
     def graph(name, work, seeds, bin_dir):
         assert not (seeds / "en_graph").exists()
@@ -225,6 +234,9 @@ def test_build_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd, single
         assert (seeds / "zh_graph/graph.xz").exists()
         assert (seeds / f"acoustic/{name}.sat").exists()
         assert (seeds / f"acoustic/{name}.basis").exists()
+        folder = work / "kaldi" / small_run.ROOTS[name] / "data/lang_dense"
+        for path in ("G.fst", "phones/disambig.int"):
+            assert (folder / path).samefile(shared / path)
         seen.append(name)
 
     def lm(source, root, bin_dir):
@@ -233,11 +245,19 @@ def test_build_chinese_graphs_from_one_seed(tmp_path, monkeypatch, capfd, single
         assert (source / "table").read_bytes() == b"zh_lm/table"
         assert not (source.parent / "en_lm").exists()
 
+    monkeypatch.setattr(small_graph, "unpack", expand)
     monkeypatch.setattr(small_run, "_graph", graph)
     monkeypatch.setattr(small_zh, "unpack", lm)
     monkeypatch.setattr(small_en, "unpack", lambda *args: pytest.fail("unexpected English LM"))
     small_run.prepare(app, workspace, ["zh"], tmp_path)
-    assert {p.name for p in workspace.iterdir()} == {"recipes", ".ready"}
+    assert {p.name for p in workspace.iterdir()} == {"recipes", "kaldi", ".ready"}
+    assert (workspace / "kaldi/tree").exists() != single
+    _, sizes = small_assets.verify(workspace, small_run._key(app))
+    assert sizes["other"] == (
+        sum(p.stat().st_size for p in (workspace / "recipes").rglob("*") if p.is_file())
+        + len(b"42grammar")
+        + (workspace / ".ready").stat().st_size
+    )
     with pytest.raises(FileExistsError):
         small_run.prepare(app, workspace, ["zh"], tmp_path)
 
@@ -455,17 +475,34 @@ def test_mandarin_refinement_applies_to_both_chinese_bases_only(tmp_path, monkey
     work = tmp_path / "work"
 
     def write_basis(data, path):
-        path.parent.mkdir(parents=True)
         path.write_bytes(data)
 
+    def grammar(source, root, bin_dir, *, compile_graph):
+        assert not compile_graph
+        path = root / "data/lang_dense"
+        path.mkdir(parents=True)
+        (path / "G.fst").write_bytes(b"grammar")
+        return path
+
+    def mkgraph(root, folder):
+        assert folder == root / "data/lang_dense"
+        assert (folder / "G.fst").read_bytes() == b"grammar"
+        target = root / "exp/sat/graph_direct"
+        target.mkdir(parents=True)
+        (target / "HCLG.fst").write_text(root.parent.name)
+        return target
+
     monkeypatch.setattr(kaldi_setup, "configure", lambda *args, inference: None)
-    for module in (small_graph, small_acoustic, small_zh):
+    for module in (small_acoustic, small_zh):
         monkeypatch.setattr(module, "unpack", lambda *args: None)
+    monkeypatch.setattr(small_graph, "unpack", grammar)
+    monkeypatch.setattr(small_graph, "mkgraph", mkgraph)
     monkeypatch.setattr(small_adapt, "unpack", write_basis)
-    small_run.prepare(app, work, ["zh"], tmp_path)
+    small_run.prepare(app, work, ["zh"], tmp_path, jobs=2)
     for name in ("zh", "tree"):
         graph = work / "kaldi" / small_run.ROOTS[name] / "exp/sat/graph_direct"
         assert (graph / "refine").is_file() and (graph / "basis.mat").is_file()
+        assert (graph / "HCLG.fst").read_text() == ("context" if name == "zh" else "tree")
 
 
 def test_extra_word_context_requires_expanded_english_lexicon(tmp_path):
