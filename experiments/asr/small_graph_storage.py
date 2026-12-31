@@ -219,3 +219,9 @@ def restore_graphs(assets):
             original = restore(name, data, assets)
             if original is not data:
                 path.write_bytes(original)
+    # Class symbols reference both the recovered words and the rare-word prices.
+    grammar = assets / "en_graph/tri.bin"
+    if grammar.is_file() and grammar.read_bytes().startswith(b"TCS1"):
+        from . import small_symbol
+
+        small_symbol.restore(assets)
