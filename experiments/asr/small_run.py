@@ -102,6 +102,13 @@ def prepare(app, work, langs, bin_dir, jobs=1):
                     raise ValueError("Conflicting Mandarin model selection")
                 names.remove("tree")
             models = {f"acoustic/{name}.{kind}" for name in names for kind in ("sat", "basis")}
+            if "recipes/wsj.xz" in members:
+                from . import small_recipes
+
+                if set(members).intersection(small_recipes.SCRIPTS):
+                    raise ValueError("Duplicate WSJ scripts")
+                small_recipes.restore(archive.read(small_recipes.BLOCK), work)
+                members.remove(small_recipes.BLOCK)
             for item in members:
                 if item.startswith("recipes/"):
                     path = Path(archive.extract(item, work))

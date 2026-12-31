@@ -1,5 +1,6 @@
 """Copy the local Kaldi scripts needed by the bilingual SAT recognizer."""
 
+import lzma
 import shutil
 from pathlib import Path
 
@@ -35,6 +36,34 @@ FILES = (
         )
     ),
 )
+BLOCK = "recipes/wsj.xz"
+SCRIPTS = tuple(f"recipes/{name}" for name in FILES if name.startswith("egs/wsj/s5/"))
+
+
+def collect(assets):
+    """Share one dictionary across the fixed WSJ scripts. Keep notices and configs visible."""
+    if (assets / BLOCK).exists():
+        raise ValueError("Reserved recipe archive name")
+    paths = [assets / name for name in SCRIPTS]
+    if not all(p.is_file() and not p.is_symlink() for p in paths):
+        return None
+    parts = [p.read_bytes() for p in paths]
+    if any(not part or b"\0" in part for part in parts):
+        return None
+    return lzma.compress(b"\0".join(parts))
+
+
+def restore(data, work):
+    """The application supplies every destination path, in a fixed order."""
+    parts = lzma.decompress(data, format=lzma.FORMAT_XZ).split(b"\0")
+    if len(parts) != len(SCRIPTS) or not all(parts):
+        raise ValueError("Invalid WSJ script archive")
+    for name, content in zip(SCRIPTS, parts, strict=True):
+        path = work / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        with path.open("xb") as stream:
+            stream.write(content)
+        path.chmod(0o755)
 
 
 def pack(source: Path, output: Path) -> Path:

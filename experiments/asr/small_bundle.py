@@ -33,6 +33,7 @@ MODULES = (
     "small_lattice",
     "small_lex",
     "small_lex_storage",
+    "small_recipes",
     "small_run",
     "small_sat_storage",
     "small_storage",
@@ -114,18 +115,25 @@ def _write(app, assets, *, max_bytes=None):
     )
 
     joint = small_zh_joint.store(assets) or small_zh_full.store(assets)
+    scripts = small_recipes.collect(assets)
     with ZipFile(app, "w") as z:
         z.writestr(ZipInfo("__main__.py"), b"from experiments.asr.small_run import main\nmain()\n")
         for pkg in ("experiments", "experiments/asr"):
             z.writestr(ZipInfo(f"{pkg}/__init__.py"), b"")
         for name in _runtime_modules(assets, joint=bool(joint)):
+            if name == "small_recipes" and scripts is None:
+                continue
             src = kaldi_pack.SOURCE / f"{name}.py"
             z.writestr(ZipInfo(f"experiments/asr/{src.name}"), src.read_bytes())
+        if scripts is not None:
+            z.writestr(ZipInfo(small_recipes.BLOCK), scripts)
         for f in sorted(assets.rglob("*")):
             if f.is_symlink():
                 raise ValueError("Deployment assets must not contain symlinks")
             if f.is_file():
                 name = f.relative_to(assets).as_posix()
+                if scripts is not None and name in small_recipes.SCRIPTS:
+                    continue
                 if name in joint:
                     z.writestr(ZipInfo(name), joint[name])
                     continue
