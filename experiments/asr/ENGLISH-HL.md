@@ -418,3 +418,19 @@ A=runs/acoustic-trial
 | 10 MB 重搜，wide100 | 1,824,941 | 748 | 1,133 | 9.2197% | 9.8348% | 366 |
 
 50 MB 档多用 2,458 字节，76 句改善、49 句变差。按人计 22 人改善、5 人持平、13 人变差。配对重抽样的 WER 降幅 95% 区间为 0.0144 至 0.3085 个百分点。10 MB 档多用 422 字节，各有 69 句改善和变差。按人计 17 人改善、8 人持平、15 人变差，降幅区间为 −0.1724 至 0.1964 个百分点。小档的句均 WER 略升。开发集的数值尚不能确定在 test-clean 上是否达到 8% 目标。
+
+### 重建竞争路径
+
+从[四轮 bMMI 的训练目录](BILINGUAL.md#构建和听写)开始。输入要保留原始对齐、说话人变换和分母图。两个输出使用不同的新目录。
+
+```sh
+A=runs/acoustic-trial
+D=runs/english-hl
+.venv/bin/python -m experiments.asr.small_smbr "$A/en" "$D/reused" --jobs 9
+.venv/bin/python -m experiments.asr.small_smbr "$A/en" "$D/refreshed" \
+  --jobs 9 --refresh-denominator
+```
+
+构建时只切换 `small_bundle` 的 `--mmi "$D/reused"` 和 `--mmi "$D/refreshed"`。重搜先验证未量化的第四轮声学参数、训练文本和各分片的特征索引，最后检查搜索图、词表、每条录音的帧数及覆盖范围。可在 `$D/refreshed/den/coverage.json` 查看前后覆盖数、恢复的两条录音（458 和 1,564 帧）及输入摘要。丢失任一原有成功路径会中止更新。
+
+为检查复现性，另行核对并复用实验已有的九份重搜分母格，以两路并发重做一次 sMBR。更新得到的 `1.mdl`、导出的 `final.mdl` 和 10,976,014 字节的 `en.sat` 均与原实验逐字节一致。这项复核覆盖参数更新与导出，没有再次运行九份完整搜索。
