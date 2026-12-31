@@ -1,5 +1,6 @@
 """Exercise the native deployment layout without executing synthetic code."""
 
+import hashlib
 import io
 import lzma
 import struct
@@ -159,6 +160,28 @@ def test_guard_native_program_inputs(inputs):
             partial.writestr(path, b"data")
     with pytest.raises(ValueError, match="Rebuild"):
         small_native_pack.pack(app, tools, output, 10_000_000)
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_identical_license_is_stored_once_and_both_installed_copies_are_exact(
+    inputs, apple, monkeypatch, same
+):
+    app, tools, output = inputs
+    license_text = (tools / native.LICENSES[0]).read_bytes()
+    monkeypatch.setattr(native, "KALDI_COPY", hashlib.sha256(license_text).hexdigest())
+    with ZipFile(app, "a") as archive:
+        archive.writestr(native.COPYING, license_text if same else b"another revision")
+    report = small_native_pack.pack(app, tools, output, 10_000_000)
+    assert report.total() == output.stat().st_size
+    with ZipFile(output) as archive:
+        assert ("native/" + native.LICENSES[0] not in archive.namelist()) == same
+        folder = tools.parent / "installed"
+        native.unpack(archive, folder)
+        assert (folder / native.LICENSES[0]).read_bytes() == license_text
+        if same:
+            monkeypatch.setattr(native, "KALDI_COPY", "other")
+            with pytest.raises(ValueError, match="Incomplete"):
+                native.unpack(archive, tools.parent / "wrong")
 
 
 @pytest.mark.parametrize("change", ["permission", "alias", "library"])

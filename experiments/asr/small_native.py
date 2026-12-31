@@ -1,5 +1,6 @@
 """Restore the optional shared arm64 speech tools from a trusted zipapp."""
 
+import hashlib
 import lzma
 import os
 import struct
@@ -33,6 +34,17 @@ BIN = "bin/hl-kaldi"
 LIB = "lib/libfst.26.dylib"
 LICENSES = ("licenses/Kaldi.COPYING", "licenses/OpenFst.COPYING", "licenses/NOTICES")
 PAYLOAD = (BIN + ".xz", LIB + ".xz", *LICENSES)
+COPYING = "recipes/COPYING"
+KALDI_COPY = "e68f06f3248553b47aa0014d176697c3cabab88395dd073f2887312742fa80b9"
+
+
+def shared_license(archive):
+    """Only the exact COPYING from the pinned Kaldi source may stand in for a second copy."""
+    if archive.namelist().count(COPYING) == 1:
+        data = archive.read(COPYING)
+        if hashlib.sha256(data).hexdigest() == KALDI_COPY:
+            return data
+    return None
 
 
 def check_macho(data, name):
@@ -63,11 +75,18 @@ def unpack(archive, folder):
     if os.uname().sysname != "Darwin" or os.uname().machine != "arm64":
         raise ValueError("This native speech bundle requires Apple silicon macOS")
     names = [n for n in archive.namelist() if n.startswith("native/")]
+    shared = None
+    if "native/" + LICENSES[0] not in names:
+        shared = shared_license(archive)
+        if shared is not None:
+            names.append("native/" + LICENSES[0])
     if sorted(names) != sorted("native/" + key for key in PAYLOAD):
         raise ValueError("Incomplete or unexpected native speech tools")
     folder.mkdir()
     for key in PAYLOAD:
-        data = archive.read("native/" + key)
+        data = (
+            shared if key == LICENSES[0] and shared is not None else archive.read("native/" + key)
+        )
         name = key.removesuffix(".xz")
         if name != key:
             data = lzma.decompress(data, format=lzma.FORMAT_XZ)

@@ -60,7 +60,10 @@ def pack(app, tools, output, max_bytes):
         with ZipFile(target, "a") as archive:
             _check_program(archive)
             archive.writestr(ZipInfo(MODULE), (HERE / "small_native.py").read_bytes())
+            shared = native.shared_license(archive)
             for key, data in _payload(tools.resolve()):
+                if key == "native/" + native.LICENSES[0] and data == shared:
+                    continue
                 archive.writestr(ZipInfo(key), data)
         counts = small_run.sizes(target)
         if counts.total() >= max_bytes:
