@@ -43,7 +43,7 @@ def _graph(name, work, seeds, bin_dir):
 
     root = work / "kaldi" / ROOTS[name]
     lang = "en" if name == "en" else "zh"
-    kaldi_setup.configure(root, lang, work / "recipes", bin_dir)
+    kaldi_setup.configure(root, lang, work / "recipes", bin_dir, inference=True)
     small_acoustic.unpack((seeds / "acoustic" / f"{name}.sat").read_bytes(), root / "exp/sat")
     graph = seeds / f"{lang}_graph"
     if lang == "en" and (graph / small_lex.NAME).is_file():

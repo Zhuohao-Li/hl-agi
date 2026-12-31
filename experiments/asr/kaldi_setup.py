@@ -40,15 +40,15 @@ def unpack(base):
     return tree
 
 
-def configure(root, lang, source, bin_dir):
+def configure(root, lang, source, bin_dir, *, inference=False):
     if lang not in ("zh", "en"):
         raise ValueError("Expected zh or en")
     root, source, bin_dir = (Path(p).resolve() for p in (root, source, bin_dir))
-    if not all(
-        os.access(bin_dir / exe, os.X_OK)
-        for exe in ("gmm-init-mono", "fstcompile", "gmm-est-fmllr")
-    ):
-        raise FileNotFoundError("Expected Kaldi GMM and OpenFst binaries in --bin")
+    # A decoder-only installation need not ship any model initializer.
+    gmm = "gmm-latgen-faster" if inference else "gmm-init-mono"
+    for exe in (gmm, "fstcompile", "gmm-est-fmllr"):
+        if not (bin_dir / exe).is_file() or not os.access(bin_dir / exe, os.X_OK):
+            raise FileNotFoundError(f"Missing executable {exe} in --bin {bin_dir}")
     root.mkdir(exist_ok=True, parents=True)
     for part in ("utils", "steps"):
         destination = root / part

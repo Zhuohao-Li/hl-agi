@@ -360,7 +360,7 @@ def test_optional_english_extension_precedes_graph_compilation(tmp_path, monkeyp
         assert target == root and lang_dir == root / "data/lang_books"
         events.append("compile")
 
-    monkeypatch.setattr(kaldi_setup, "configure", lambda *args: None)
+    monkeypatch.setattr(kaldi_setup, "configure", lambda *args, inference: None)
     monkeypatch.setattr(small_acoustic, "unpack", lambda *args: events.append("sat"))
     monkeypatch.setattr(small_graph, "unpack", grammar)
     monkeypatch.setattr(small_en, "unpack", lambda *args: events.append("lm"))
@@ -458,7 +458,7 @@ def test_mandarin_refinement_applies_to_both_chinese_bases_only(tmp_path, monkey
         path.parent.mkdir(parents=True)
         path.write_bytes(data)
 
-    monkeypatch.setattr(kaldi_setup, "configure", lambda *args: None)
+    monkeypatch.setattr(kaldi_setup, "configure", lambda *args, inference: None)
     for module in (small_graph, small_acoustic, small_zh):
         monkeypatch.setattr(module, "unpack", lambda *args: None)
     monkeypatch.setattr(small_adapt, "unpack", write_basis)

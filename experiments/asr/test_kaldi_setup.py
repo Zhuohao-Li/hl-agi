@@ -6,11 +6,13 @@ import pytest
 from experiments.asr import kaldi_setup
 
 
-def test_configure_scoped_to_language(tmp_path):
+@pytest.mark.parametrize("inference", [True, False])
+def test_configure_scoped_to_language(tmp_path, inference):
     root = tmp_path / "my folder"
     tools = tmp_path / "bin"
     tools.mkdir()
-    for binary in ("gmm-init-mono", "fstcompile", "gmm-est-fmllr"):
+    command = "gmm-latgen-faster" if inference else "gmm-init-mono"
+    for binary in (command, "fstcompile", "gmm-est-fmllr"):
         exe = tools / binary
         exe.touch()
         exe.chmod(0o755)
@@ -19,8 +21,10 @@ def test_configure_scoped_to_language(tmp_path):
         (src / "egs" / directory).mkdir(parents=True)
     for name in ("mfcc", "pitch"):
         (src / "egs/aishell/s5/conf" / f"{name}.conf").write_text(name)
-    kaldi_setup.configure(root, "zh", src, tools)
-    kaldi_setup.configure(root, "zh", src, tools)
+    with pytest.raises(FileNotFoundError, match="Missing executable"):
+        kaldi_setup.configure(root, "zh", src, tools, inference=not inference)
+    kaldi_setup.configure(root, "zh", src, tools, inference=inference)
+    kaldi_setup.configure(root, "zh", src, tools, inference=inference)
     assert (root / "conf/pitch.conf").read_text() == "pitch"
     assert (root / "steps").resolve() == src / "egs/wsj/s5/steps"
     out = subprocess.check_output(
