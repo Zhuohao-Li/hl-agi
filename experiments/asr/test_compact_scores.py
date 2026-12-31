@@ -39,3 +39,20 @@ def test_english_per_wav_control():
     )
     _check(report["all"], (2620, 52576, 4793, 9.1163, 10.3018, 921))
     _check(report["new"], (2230, 44501, 4061, 9.1256, 10.2222, 772))
+
+
+def test_stronger_english_control_under_both_feature_protocols():
+    batch = _report("curve100", "en", "official", 100_000_000)
+    wav = _report("curve100", "en", "perwav", 100_000_000)
+    for report in (batch, wav):
+        assert report["package_bytes"] == 98_174_801
+        assert (
+            report["package_sha256"]
+            == "99f1b978ca79ec9bfa4b01122c67a8bf49c2c65e2c17fa6db5a7840ade9fbe97"
+        )
+    _check(batch["all"], (2620, 52576, 4464, 8.4906, 9.6355, 969))
+    _check(batch["new"], (2230, 44501, 3757, 8.4425, 9.5221, 826))
+    _check(wav["all"], (2620, 52576, 4471, 8.5039, 9.6860, 967))
+    _check(wav["new"], (2230, 44501, 3758, 8.4448, 9.5630, 825))
+    assert list(batch["all"]["speakers_better_tied_worse"]) == [30, 1, 9]
+    assert list(wav["all"]["speakers_better_tied_worse"]) == [32, 0, 8]
