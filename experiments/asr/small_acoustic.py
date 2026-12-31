@@ -219,7 +219,7 @@ def unpack(data, sat):
         from . import small_centroids
 
         return small_centroids.unpack(data, sat)
-    if data[:4] in (b"PRD1", b"PRD2"):
+    if data[:4] in (b"PRD1", b"PRD2", b"PRD3"):
         from . import small_fidelity
 
         relative = True

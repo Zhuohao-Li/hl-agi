@@ -1,4 +1,4 @@
-"""Compact paired GMMs. PRD1 preserves SAT2 codes and PRD2 quantizes on E8.
+"""Compact paired GMMs. PRD1 preserves SAT2 codes and PRD2/PRD3 use E8.
 
 Both modes predict quantized parameters from their own state and previous
 coordinates. The rANS coder interleaves fixed-width state registers.
@@ -21,15 +21,15 @@ _N = 1 << _BITS
 _L = 1 << 16
 
 
-def _table(hist):
+def _table(hist, total=_N):
     # One slot for each nonzero symbol. Assign remaining slots by remainder.
     nz = (hist > 0).sum(axis=1, keepdims=True)
-    base = hist * (_N - nz) / hist.sum(axis=1, keepdims=True)
+    base = hist * (total - nz) / hist.sum(axis=1, keepdims=True)
     freq = (hist > 0) + np.floor(base).astype("i4")
     rank = np.argsort(
         np.argsort(np.floor(base) - base, axis=1, kind="stable"), axis=1, kind="stable"
     )
-    return (freq + (rank < (_N - freq.sum(axis=1, keepdims=True)))).astype("<u2")
+    return (freq + (rank < (total - freq.sum(axis=1, keepdims=True)))).astype("<u2")
 
 
 def encode(values):
@@ -183,6 +183,216 @@ def unfilter(means, coef, values, counts):
     return restored + means.astype("i4")[:, None]
 
 
+def _power(x):
+    # Unsigned fixed-point approximation of 256 * 2 ** (x/256).
+    x = (x + 2048).clip(0, 19 * 256)
+    return ((256 + (x & 255)) << (x >> 8)) >> 8
+
+
+def _lg(x):
+    m, e = np.frexp(x)
+    return np.rint(256 * (2 * m + e - 2)).astype("i4")
+
+
+def _widths(values):
+    amp = np.abs(values).mean(axis=1).clip(min=0.015625)
+    return np.rint(256 * np.log2(amp)).clip(-1600, 4095).astype("<i2")
+
+
+def _rows(values, counts, weights, profile):
+    m, n = values.shape
+    dim = m // 4
+    c = np.repeat(counts, counts)
+    p = np.arange(n) - np.repeat(np.cumsum(counts) - counts, counts)
+    first = (p == 0).astype("i4")
+    early = 128 // (p + 1)
+    late = 256 * p // c
+    size = _lg(c / 16) - 82
+    mass = _lg(weights[1].astype("f8") * c)
+    # Estimate the current row's width from its prior scale, PDF history
+    # and the normalized absolute error of already decoded coordinates.
+    # Fractional log widths use 8 bits. Each group uses 48 entropy tables.
+    h = []
+    for k in range(4):
+        start = k * dim
+        if k == 0:
+            prior = -32 * first + early - late // 16 - size // 4 - 32
+            shrink = 22
+        elif k == 1:
+            prior = -32 * first + early // 3 - late // 5 - size // 3 - mass // 8 + 24
+            shrink = 30
+        elif k == 2:
+            prior = -32 * first + size // 4 + (h[0] + h[1]) // 3
+            shrink = 18
+        else:
+            prior = -20 * first - size // 5 + h[0] // 8 + h[1] // 3 + h[2] // 4
+            shrink = 80
+        score = 0
+        for j in range(dim):
+            width = int(profile[start + j]) + prior
+            estimate = width + score // (shrink + j)
+            ctx = (k * 48 + (((estimate + 512) * 6 + 128) >> 8).clip(0, 47)).astype("u1")
+            row = values[start + j]
+            yield ctx, row
+            # The decoder fills the row before resuming this generator.
+            ratio = (_power(-width).clip(max=768) * abs(row)).clip(max=768)
+            score = score + ((ratio - 256) * 4 // 3)
+        h.append(prior + score // (dim + 8))
+
+
+def _adaptive_encode(values, counts, w):
+    bits = 15
+    width = _widths(values)
+    zig = (values << 1) ^ (values >> 31)
+    if zig.min() < 0 or zig.max() >= 65536:
+        raise ValueError("Invalid residual")
+    # Large errors are mostly just beyond the escape threshold.
+    extra = (zig[zig >= 255] - 255).astype("<u2")
+    tails = zlib.compress(extra.view("u1").reshape(-1, 2).T.tobytes(), 6)
+    symbols = zig.clip(max=255).astype("u1")
+    rows = np.stack([ctx for ctx, _ in _rows(values, counts, w, width)])
+    hist = np.bincount(((rows.astype("i4") << 8) + symbols).ravel(), minlength=192 * 256).reshape(
+        192, 256
+    )
+    hist[hist.sum(1) == 0, 0] = 1
+    freq = _table(hist, 1 << bits)
+    head = zlib.compress(freq.tobytes(), 9)
+    freq = freq.astype("u4")
+    cdf = np.cumsum(freq, axis=1, dtype="u4") - freq
+    x = np.full(_LANES, _L, "u4")
+    out = []
+    for row, sym in zip(rows[::-1], symbols[::-1], strict=True):
+        for j in reversed(range(0, len(row), _LANES)):
+            ctx = row[j : j + _LANES]
+            y = sym[j : j + _LANES]
+            state = x[: len(y)]
+            p = freq[ctx, y]
+            flush = (state >> (32 - bits)) >= p
+            out.append(state[flush].astype("<u2").tobytes())
+            state[flush] >>= 16
+            state[:] = ((state // p) << bits) + (state % p) + cdf[ctx, y]
+    return (
+        width.tobytes()
+        + struct.pack("<II", len(head), len(tails))
+        + head
+        + tails
+        + x.astype("<u4").tobytes()
+        + b"".join(reversed(out))
+    )
+
+
+def _adaptive_decode(data, d, counts, w):
+    bits = 15
+    src = BytesIO(data)
+    width = np.frombuffer(sat._take(src, d * 2), "<i2")
+    size, extra = struct.unpack("<II", sat._take(src, 8))
+    freq = (
+        np.frombuffer(zlib.decompress(sat._take(src, size)), "<u2").astype("u4").reshape(192, 256)
+    )
+    full = 1 << bits
+    if not np.all(freq.sum(1) == full):
+        raise ValueError("Corrupt probability table")
+    cdf = np.cumsum(freq, axis=1, dtype="u4") - freq
+    table = np.repeat(np.tile(np.arange(256, dtype="u1"), 192), freq.ravel().astype("i4")).reshape(
+        192, full
+    )
+    tails = (
+        np.frombuffer(zlib.decompress(sat._take(src, extra)), "u1")
+        .reshape(2, -1)
+        .T.copy()
+        .view("<u2")
+        .ravel()
+        .astype("i4")
+    )
+    if np.any(tails > 65280):
+        raise ValueError("Bad wide residuals")
+    x = np.frombuffer(sat._take(src, 4 * _LANES), "<u4").copy()
+    out = np.empty((d, int(counts.sum())), "i4")
+    n = 0
+    for row, z in _rows(out, counts, w, width):
+        for j in range(0, len(row), _LANES):
+            ctx = row[j : j + _LANES]
+            s = x[: len(ctx)]
+            slot = s & (full - 1)
+            sym = table[ctx, slot]
+            z[j : j + _LANES] = sym
+            s[:] = (s >> bits) * freq[ctx, sym] + slot - cdf[ctx, sym]
+            flush = s < _L
+            s[flush] = (s[flush] << 16) + np.frombuffer(sat._take(src, 2 * int(flush.sum())), "<u2")
+        ext = z == 255
+        end = n + int(ext.sum())
+        if end > len(tails):
+            raise ValueError("Truncated residuals")
+        z[ext] = 255 + tails[n:end]
+        n = end
+        z[:] = (z >> 1) ^ -(z & 1)
+    if n != len(tails) or src.read(1) or np.any(x != _L):
+        raise ValueError("Invalid residual data")
+    return out
+
+
+def _weight_options(weights, counts):
+    # Keep non-grid values exactly, including each PDF's rounding correction.
+    # When both rows are fully quantized, their sum determines the first entry.
+    grid = np.rint(weights * 32768).astype("<u2")
+    off = weights != grid.astype("f4") / 32768
+    grid[off] = 0
+    starts = np.cumsum(counts) - counts
+    exact = np.add.reduceat(grid.astype("i8"), starts, axis=1) == 32768
+    valid = (exact & ~np.logical_or.reduceat(off, starts, axis=1)).all(axis=0)
+    keep = np.ones(grid.shape[1], bool)
+    keep[starts] = ~valid
+    tail = weights[off].astype("<f4").tobytes()
+    values = grid[:, keep]
+    for paired in (False, True):
+        if paired:
+            # SI and SAT usually track each other for unmodified ML weights.
+            diff = (values[1] - values[0]).view("<i2")
+            values[1] = ((diff << 1) ^ (diff >> 15)).astype("<u2")
+        codes = values.ravel().view("u1").reshape(-1, 2).T.tobytes()
+        yield bytes([paired]) + np.packbits(valid).tobytes() + codes + tail
+
+
+def _weights(side, counts):
+    n = int(counts.sum())
+    starts = np.cumsum(counts) - counts
+    flag = sat._take(side, 1)[0]
+    if flag > 1:
+        raise ValueError("Bad grid mode")
+    raw = sat._take(side, (len(counts) + 7) // 8)
+    valid = np.unpackbits(np.frombuffer(raw, "u1"), count=len(counts)).astype(bool)
+    keep = np.ones(n, bool)
+    keep[starts] = ~valid
+    raw = sat._take(side, 4 * int(keep.sum()))
+    small = np.frombuffer(raw, "u1").reshape(2, -1).T.copy().view("<u2").reshape(2, -1)
+    if flag:
+        d = small[1]
+        small[1] = small[0] + ((d >> 1) ^ -(d & 1))
+    q = np.zeros((2, n), "<u2")
+    q[:, keep] = small
+    missing = 32768 - np.add.reduceat(q.astype("i8"), starts, axis=1)[:, valid]
+    if np.any(missing <= 0) or np.any(q > 32768):
+        raise ValueError("Bad probability grid")
+    q[:, starts[valid]] = missing
+    w = q.astype("<f4") / 32768
+    off = q == 0
+    w[off] = np.frombuffer(sat._take(side, 4 * int(off.sum())), "<f4")
+    if not np.all(np.isfinite(w) & (w > 0) & (w <= 1)):
+        raise ValueError("Invalid prediction weights")
+    return w
+
+
+def _make_model(tag, a, b, k, aux, encoded):
+    data = struct.pack("<HHHI", a, b, k, len(aux)) + aux + encoded
+    return tag + struct.pack("<I", zlib.crc32(data)) + data
+
+
+def _tighten(legacy, a, b, prefix, tail, weights, counts, values):
+    aux = min((lzma.compress(prefix + v + tail) for v in _weight_options(weights, counts)), key=len)
+    data = _adaptive_encode(values, counts, weights)
+    return min(legacy, _make_model(b"PRD3", a, b, len(values), aux, data), key=len)
+
+
 def encode_q(full, q, a, b, ww, *, lattice=False):
     base, header, counts = full[:3]
     n = np.frombuffer(counts, "u1,<i4")["f1"].astype("i4")
@@ -192,19 +402,25 @@ def encode_q(full, q, a, b, ww, *, lattice=False):
     for part in [(base / m).read_bytes() for m in sat._SIDE] + [header]:
         side.write(sat._int(len(part)) + part)
     side.write(counts)
+    split = side.tell()
     side.write(np.asarray(ww, dtype="<f4").ravel().view("u1").reshape(-1, 4).T.tobytes())
     side.write(bias.tobytes())
     side.write(coeff[np.tril_indices(len(coeff), -1)].tobytes())
     aux = lzma.compress(side.getvalue())
-    data = struct.pack("<HHHI", a, b, k, len(aux)) + aux + encode(pred)
-    return (b"PRD2" if lattice else _MAGIC) + struct.pack("<I", zlib.crc32(data)) + data
+    old = _make_model(b"PRD2" if lattice else _MAGIC, a, b, k, aux, encode(pred))
+    if not lattice:
+        return old
+    payload = side.getvalue()
+    weights = np.asarray(ww, dtype="<f4").reshape(2, -1)
+    return _tighten(old, a, b, payload[:split], payload[split + weights.nbytes :], weights, n, pred)
 
 
 def expand(data):
     """Return the precise uncompressed SAT2 seed for the existing reader."""
     stream = BytesIO(data)
-    lattice = data.startswith(b"PRD2")
-    sat._expect(stream, b"PRD2" if lattice else _MAGIC)
+    adaptive = data.startswith(b"PRD3")
+    lattice = adaptive or data.startswith(b"PRD2")
+    sat._expect(stream, data[:4] if lattice else _MAGIC)
     if int.from_bytes(stream.read(4), "little") != zlib.crc32(data[8:]):
         raise ValueError("Corrupt predictive seed")
     a, b, k, size = struct.unpack("<HHHI", sat._take(stream, 10))
@@ -222,13 +438,22 @@ def expand(data):
             raise ValueError("Bad lattice geometry")
         a, b = a // 2, b // 2
     main = b"SAT2" + struct.pack("<HHB", a, b, 0) + side.getvalue()[: side.tell()]
-    ww = np.frombuffer(sat._take(side, 8 * n), "u1").reshape(4, -1).T.tobytes()
+    if adaptive:
+        weights = _weights(side, counts)
+        ww = weights.astype("<f4", copy=False).tobytes()
+    else:
+        ww = np.frombuffer(sat._take(side, 8 * n), "u1").reshape(4, -1).T.tobytes()
     bias = np.frombuffer(sat._take(side, 2 * d), "<i2")
     coeff = np.zeros((d, d), dtype="i2")
     coeff[np.tril_indices(d, -1)] = np.frombuffer(sat._take(side, d * (d - 1)), "<i2")
     if side.read(1):
         raise ValueError("Invalid side payload")
-    mat = unfilter(bias, coeff, decode(stream.read(), d, n), counts)
+    residuals = (
+        _adaptive_decode(stream.read(), d, counts, weights)
+        if adaptive
+        else decode(stream.read(), d, n)
+    )
+    mat = unfilter(bias, coeff, residuals, counts)
     if lattice:
         mat = doubled(mat.reshape(4, dim, n).transpose(0, 2, 1)).transpose(0, 2, 1).reshape(d, n)
     if mat.max() > 32767 or mat.min() < -32767:

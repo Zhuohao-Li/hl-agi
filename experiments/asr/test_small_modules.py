@@ -24,6 +24,7 @@ def _asset(folder, name, data=b""):
         (b"GMC6", {"small_lattice", "small_centroids"}),
         (b"GMC3", {"small_centroids"}),
         (b"PRD2", {"small_fidelity"}),
+        (b"PRD3", {"small_fidelity"}),
         (b"PRD1", {"small_fidelity"}),
         (b"BZh9", set()),
         (b"x@", set()),
