@@ -7,7 +7,7 @@ import struct
 import subprocess
 import sys
 from types import SimpleNamespace
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, ZipFile
 
 import pytest
 
@@ -160,6 +160,48 @@ def test_guard_native_program_inputs(inputs):
             partial.writestr(path, b"data")
     with pytest.raises(ValueError, match="Rebuild"):
         small_native_pack.pack(app, tools, output, 10_000_000)
+
+
+def test_only_source_deflates_and_the_physical_limit_includes_the_directory(inputs, apple):
+    app, tools, plain = inputs
+    output = tools.parent / "short.pyz"
+    original = small_native_pack.pack(app, tools, plain, 10_000_000)
+    report = small_native_pack.pack(app, tools, output, original.total(), compress_source=True)
+    assert report.total() == output.stat().st_size < original.total()
+    assert original.total() - report.total() == original["python"] - report["python"]
+    with ZipFile(plain) as before, ZipFile(output) as after:
+        assert before.namelist() == after.namelist()
+        for item in after.infolist():
+            body = before.read(item.filename)
+            assert after.read(item) == body
+            source = item.filename.endswith(".py") and body
+            assert item.compress_type == (ZIP_DEFLATED if source else ZIP_STORED)
+    info = subprocess.check_output([sys.executable, "-I", output, "info"], cwd=tools, text=True)
+    assert f"python {report['python']}\n" in info
+    assert info.endswith(f"total {report.total()}\n")
+    frozen = output.read_bytes()
+    with pytest.raises(ValueError, match="must be below"):
+        small_native_pack.pack(app, tools, output, report.total(), compress_source=True)
+    assert output.read_bytes() == frozen
+    small_native_pack.pack(app, tools, output, report.total() + 1, compress_source=True)
+    assert output.read_bytes() == frozen
+
+
+@pytest.mark.parametrize(
+    ("name", "codec"),
+    [
+        ("acoustic/en.py", ZIP_DEFLATED),
+        ("experiments/asr/nested/file.py", ZIP_DEFLATED),
+        ("experiments/asr/table.bin", ZIP_DEFLATED),
+        ("experiments/asr/small_run.py", ZIP_LZMA),
+    ],
+)
+def test_no_second_compression_of_assets_or_unsupported_source_formats(tmp_path, name, codec):
+    app = tmp_path / "unsupported.pyz"
+    with ZipFile(app, "w", codec) as archive:
+        archive.writestr(name, b"content")
+    with pytest.raises(ValueError, match="outer compression"):
+        small_run.sizes(app)
 
 
 @pytest.mark.parametrize("same", [True, False])

@@ -2,10 +2,9 @@
 
 import argparse
 import lzma
-import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile, ZipInfo
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from . import small_native as native
 from . import small_run
@@ -47,7 +46,7 @@ def _payload(directory):
         yield "native/" + key, data
 
 
-def pack(app, tools, output, max_bytes):
+def pack(app, tools, output, max_bytes, *, compress_source=False):
     if type(max_bytes) is not int or not 1 <= max_bytes <= small_run.LIMIT:
         raise ValueError(f"Expected a byte limit in [1, {small_run.LIMIT}]")
     if output.is_symlink() or output.suffix != ".pyz" or app.resolve() == output.resolve():
@@ -55,12 +54,21 @@ def pack(app, tools, output, max_bytes):
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as tmp:
         target = Path(tmp) / "native.pyz"
-        shutil.copyfile(app, target)
-        small_run.sizes(target)
-        with ZipFile(target, "a") as archive:
-            _check_program(archive)
-            archive.writestr(ZipInfo(MODULE), (HERE / "small_native.py").read_bytes())
-            shared = native.shared_license(archive)
+        small_run.sizes(app)
+        with ZipFile(app) as base, ZipFile(target, "w") as archive:
+            _check_program(base)
+
+            def write(name, data):
+                # zipimport can load deflated .py files directly, including in isolated mode.
+                if compress_source and data and small_run.is_source(name):
+                    archive.writestr(ZipInfo(name), data, ZIP_DEFLATED, compresslevel=9)
+                else:
+                    archive.writestr(ZipInfo(name), data)
+
+            for entry in base.infolist():
+                write(entry.filename, base.read(entry))
+            write(MODULE, (HERE / "small_native.py").read_bytes())
+            shared = native.shared_license(base)
             for key, data in _payload(tools.resolve()):
                 if key == "native/" + native.LICENSES[0] and data == shared:
                     continue
@@ -77,5 +85,8 @@ if __name__ == "__main__":
     for arg in ("app", "tools", "output"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--max-bytes", type=int, required=True, help="Exclusive whole-file limit")
+    parser.add_argument(
+        "--compress-source", action="store_true", help="Store Python modules with ZIP DEFLATE"
+    )
     report = pack(**vars(parser.parse_args()))
     print(dict(report), report.total(), "bytes")

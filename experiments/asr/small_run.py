@@ -8,11 +8,17 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 LIMIT = 100_000_000
 ROOTS = {"en": "variants/en/deep/expand", "zh": "context/zh", "tree": "tree/zh"}
 LANGUAGES = {"en": ("en",), "zh": ("zh", "tree")}
+
+
+def is_source(name):
+    return name in ("__main__.py", "experiments/__init__.py") or (
+        name.startswith("experiments/asr/") and name.count("/") == 2 and name.endswith(".py")
+    )
 
 
 def sizes(app):
@@ -20,12 +26,11 @@ def sizes(app):
     counts = Counter()
     with ZipFile(app) as archive:
         for info in archive.infolist():
-            group = info.filename.split("/")[0]
-            if group in ("experiments", "__main__.py"):
-                group = "python"
-            counts[group] += info.file_size
-            if info.compress_type:
-                raise ValueError("Expected stored entries, without an outer compression layer")
+            source = is_source(info.filename)
+            if info.compress_type and not (source and info.compress_type == ZIP_DEFLATED):
+                raise ValueError("Only Python source may use outer compression (DEFLATE)")
+            group = "python" if source else info.filename.split("/")[0]
+            counts[group] += info.compress_size
     size = app.stat().st_size
     if size >= LIMIT:
         raise ValueError(f"Package uses {size} bytes, must be below {LIMIT}")
