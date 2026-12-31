@@ -89,7 +89,13 @@ def unpack(archive, folder):
         )
         name = key.removesuffix(".xz")
         if name != key:
-            data = lzma.decompress(data, format=lzma.FORMAT_XZ)
+            try:
+                data = lzma.decompress(data, format=lzma.FORMAT_XZ)
+            except lzma.LZMAError as exc:
+                raise ValueError(
+                    f"Cannot extract {name}. Check the package digest and Python liblzma "
+                    "support for the package's XZ filters (including ARM64 if enabled)"
+                ) from exc
             check_macho(data, name)
         elif not data.strip():
             raise ValueError("Missing native license text")

@@ -2,6 +2,8 @@
 
 import argparse
 import lzma
+import shutil
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -26,7 +28,36 @@ def _check_program(archive):
             raise ValueError(f"Rebuild the application with this version of {module}")
 
 
-def _payload(directory):
+def _compress(data, arm64_bcj):
+    if not arm64_bcj:
+        return lzma.compress(data, format=lzma.FORMAT_XZ)
+    # Python's encoder does not expose the ARM64 branch filter. Write a
+    # standard XZ stream with 4-byte position contexts for aligned instructions.
+    xz = shutil.which("xz")
+    if not xz:
+        raise FileNotFoundError("--arm64-bcj requires xz with ARM64 filter support")
+    command = [
+        xz,
+        "--stdout",
+        "--format=xz",
+        "--threads=1",
+        "--check=crc64",
+        "--arm64",
+        "--lzma2=preset=6e,dict=3MiB,lp=2,lc=1,pb=2",
+    ]
+    # Ignore host XZ_DEFAULTS and XZ_OPT. Check each file with the exact
+    # Python decoder used at installation before writing it to the archive.
+    try:
+        packed = subprocess.check_output(command, input=data, env={"LC_ALL": "C"})
+        restored = lzma.decompress(packed, format=lzma.FORMAT_XZ)
+    except (subprocess.CalledProcessError, lzma.LZMAError) as exc:
+        raise ValueError("--arm64-bcj requires ARM64 support in xz and Python's liblzma") from exc
+    if restored != data:
+        raise ValueError("ARM64 XZ round trip changed the native binary")
+    return packed
+
+
+def _payload(directory, *, arm64_bcj=False):
     program = directory / native.BIN
     for command in native.COMMANDS:
         path = program.parent / command
@@ -40,13 +71,13 @@ def _payload(directory):
         data = path.read_bytes()
         if name != key:
             native.check_macho(data, name)
-            data = lzma.compress(data, format=lzma.FORMAT_XZ)
+            data = _compress(data, arm64_bcj)
         elif not data.strip():
             raise ValueError("Missing native license text")
         yield "native/" + key, data
 
 
-def pack(app, tools, output, max_bytes, *, compress_source=False):
+def pack(app, tools, output, max_bytes, *, compress_source=False, arm64_bcj=False):
     if type(max_bytes) is not int or not 1 <= max_bytes <= small_run.LIMIT:
         raise ValueError(f"Expected a byte limit in [1, {small_run.LIMIT}]")
     if output.is_symlink() or output.suffix != ".pyz" or app.resolve() == output.resolve():
@@ -69,7 +100,7 @@ def pack(app, tools, output, max_bytes, *, compress_source=False):
                 write(entry.filename, base.read(entry))
             write(MODULE, (HERE / "small_native.py").read_bytes())
             shared = native.shared_license(base)
-            for key, data in _payload(tools.resolve()):
+            for key, data in _payload(tools.resolve(), arm64_bcj=arm64_bcj):
                 if key == "native/" + native.LICENSES[0] and data == shared:
                     continue
                 archive.writestr(ZipInfo(key), data)
@@ -87,6 +118,11 @@ if __name__ == "__main__":
     parser.add_argument("--max-bytes", type=int, required=True, help="Exclusive whole-file limit")
     parser.add_argument(
         "--compress-source", action="store_true", help="Store Python modules with ZIP DEFLATE"
+    )
+    parser.add_argument(
+        "--arm64-bcj",
+        action="store_true",
+        help="Use xz --arm64 at build time. Requires Python liblzma with ARM64 support to unpack.",
     )
     report = pack(**vars(parser.parse_args()))
     print(dict(report), report.total(), "bytes")

@@ -3,6 +3,7 @@
 import hashlib
 import io
 import lzma
+import shutil
 import struct
 import subprocess
 import sys
@@ -160,6 +161,63 @@ def test_guard_native_program_inputs(inputs):
             partial.writestr(path, b"data")
     with pytest.raises(ValueError, match="Rebuild"):
         small_native_pack.pack(app, tools, output, 10_000_000)
+
+
+def test_arm64_filter_is_optional_and_checks_the_installed_bytes(inputs, monkeypatch):
+    app, tools, output = inputs
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    small_native_pack.pack(app, tools, output, 10_000_000, compress_source=True)
+    frozen = output.read_bytes()
+    with pytest.raises(FileNotFoundError, match="requires xz"):
+        small_native_pack.pack(app, tools, output, 10_000_000, arm64_bcj=True)
+    monkeypatch.setattr(shutil, "which", lambda _: "/tools/xz")
+    for result, message in ((b"invalid", "liblzma"), (lzma.compress(b"changed"), "round trip")):
+        monkeypatch.setattr(subprocess, "check_output", lambda *a, data=result, **kw: data)
+        with pytest.raises(ValueError, match=message):
+            small_native_pack.pack(app, tools, output, 10_000_000, arm64_bcj=True)
+        assert output.read_bytes() == frozen
+
+
+def test_failed_native_decompression_explains_the_filter_requirement(inputs, monkeypatch):
+    app, tools, output = inputs
+    small_native_pack.pack(app, tools, output, 10_000_000)
+
+    def unsupported(*args, **kwargs):
+        raise lzma.LZMAError("Unsupported options")
+
+    monkeypatch.setattr(lzma, "decompress", unsupported)
+    folder = tools.parent / "installed"
+    with ZipFile(output) as archive, pytest.raises(ValueError, match="liblzma.*ARM64"):
+        native.unpack(archive, folder)
+    assert not (folder / native.BIN).exists()
+
+
+def test_standard_arm64_stream_needs_no_external_decoder(inputs, apple, monkeypatch):
+    xz = shutil.which("xz")
+    if not xz or b"--arm64" not in subprocess.check_output(
+        [xz, "--long-help"], env={"LC_ALL": "C"}
+    ):
+        pytest.skip("No xz ARM64 encoder")
+    stream = subprocess.check_output(
+        [xz, "-T1", "--arm64", "--lzma2", "-c"], input=b"probe", env={"LC_ALL": "C"}
+    )
+    try:
+        lzma.decompress(stream)
+    except lzma.LZMAError:
+        pytest.skip("No ARM64 decoder in Python's liblzma")
+    app, tools, output = inputs
+    monkeypatch.setenv("XZ_OPT", "--invalid-option")
+    counts = small_native_pack.pack(
+        app, tools, output, 10_000_000, compress_source=True, arm64_bcj=True
+    )
+    assert counts.total() == output.stat().st_size
+    monkeypatch.setenv("PATH", "")
+    restored = tools.parent / "installed"
+    with ZipFile(output) as archive:
+        assert archive.getinfo(small_native_pack.MODULE).compress_type == ZIP_DEFLATED
+        native.unpack(archive, restored)
+    for name, data in _files().items():
+        assert (restored / name).read_bytes() == data
 
 
 def test_only_source_deflates_and_the_physical_limit_includes_the_directory(inputs, apple):
