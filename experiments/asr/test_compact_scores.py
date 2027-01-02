@@ -97,3 +97,11 @@ def test_native_936_mandarin_per_wav():
     _check(report["new"], (6786, 99050, 12494, 12.6138, 12.7137, 2555))
     assert report["all"]["before"] == 11814
     assert report["all"]["speakers_better_tied_worse"] == (0, 0, 20)
+
+
+def test_native_936_english_per_wav():
+    report = _native_936("en")
+    _check(report["all"], (2620, 52576, 5333, 10.1434, 11.3137, 816))
+    _check(report["new"], (2230, 44501, 4480, 10.0672, 11.2192, 691))
+    assert report["all"]["before"] == 4793
+    assert report["all"]["speakers_better_tied_worse"] == (7, 0, 33)
