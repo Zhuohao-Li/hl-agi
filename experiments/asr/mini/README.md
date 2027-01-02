@@ -4,7 +4,7 @@ One WAV in, one transcript out. This offline decoder uses GMM-HMMs, a finite-sta
 
 [**Play the 30-second demo**](https://raw.githubusercontent.com/Zhuohao-Li/hl-agi/main/demos/asr/mini/HL-ASR-570.mp4) · [Captions, clip IDs and audio credits](../../../demos/asr/mini/) · [Full evaluation](#full-evaluation-from-raw-wavs)
 
-[![570 lines of decoder code and a 9.36 MB setup package. English 10.15% WER and Mandarin 12.61% CER.](../../../demos/asr/mini/HL-ASR-570.png)](https://raw.githubusercontent.com/Zhuohao-Li/hl-agi/main/demos/asr/mini/HL-ASR-570.mp4)
+[![The scorer reports 10.15% WER on LibriSpeech test-clean and 12.61% CER on AISHELL-1 test. The 570-line decoder uses a 9.36 MB setup package and an 888.5 MB cache. Below, the English decoder compares word candidates using context.](../../../demos/asr/mini/HL-ASR-570.png)](https://raw.githubusercontent.com/Zhuohao-Li/hl-agi/main/demos/asr/mini/HL-ASR-570.mp4)
 
 ## Full evaluation from raw WAVs
 
@@ -41,7 +41,7 @@ Model training, model preparation, native engines, NumPy and evaluation are sepa
 ## How the rules work
 
 * If a short clip leaves the speaker transform unchanged, use the first search pass. Otherwise use the speaker-adapted candidates. Mandarin gets an extra adaptation step.
-* When English word history is sparse, lean more on word classes. A four-gram already covers three previous words, so the later topic rule considers context 4 to 12 words away and counts repeated evidence only once.
+* When English word history is sparse, lean more on word classes. A four-gram already covers three previous words, so the [candidate selection rule](english.py#L215-L239) considers context 4 to 12 words away and counts repeated evidence only once.
 * Both languages replace the search grammar with a more precise language model. The final pass uses word posteriors to minimize expected edits. Mandarin outputs characters and English separates words with spaces.
 
 ## Run it
