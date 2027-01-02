@@ -1,0 +1,52 @@
+{
+  "cache": {
+    "allocated_regular_bytes": 888741888,
+    "by_kind": {
+      "acoustic": 71535836,
+      "native": 3955640,
+      "other": 113364813,
+      "rescoring": 39369588,
+      "search": 660275346
+    },
+    "by_language": {
+      "en": 464832686,
+      "shared": 4098010,
+      "zh": 419570527
+    },
+    "by_language_if_copied": {
+      "en": 466970723,
+      "shared": 4098010,
+      "zh": 419570527
+    },
+    "bytes": 888501223,
+    "bytes_if_copied": 890639260,
+    "hardlink_savings": 2138037,
+    "sha256": "ea61c8e0826106f18e65029a2bcebcef382817cef609a2fc82b1d6c60ff608eb",
+    "symlinks": 56
+  },
+  "distribution": {
+    "allocated_regular_bytes": 9363456,
+    "by_kind": {
+      "acoustic": 3825731,
+      "container": 3412,
+      "en_graph": 773622,
+      "en_lm": 2426725,
+      "native": 566635,
+      "python": 96084,
+      "recipes": 35998,
+      "zh_graph": 146756,
+      "zh_lm": 1487950
+    },
+    "by_language": {
+      "en": 5114370,
+      "shared": 702129,
+      "zh": 3546414
+    },
+    "bytes": 9362913,
+    "sha256": "7ef249f9485a0b16b91b63bf5ff2740ec14f85dcab776d504cf39b95c7cbab50",
+    "speech_tools": "bundled"
+  },
+  "package_plus_cache_allocated_regular_bytes": 898105344,
+  "package_plus_cache_bytes": 897864136,
+  "temporary_source_zip_bytes": 391749
+}

@@ -1,5 +1,6 @@
 """Recompute the compact report from the archived official counts."""
 
+import json
 from pathlib import Path
 
 from experiments.asr.small_tradeoff import compare
@@ -64,3 +65,35 @@ def test_stronger_english_control_under_both_feature_protocols():
     _check(wav["new"], (2230, 44501, 3758, 8.4448, 9.5630, 825))
     assert list(batch["all"]["speakers_better_tied_worse"]) == [30, 1, 9]
     assert list(wav["all"]["speakers_better_tied_worse"]) == [32, 0, 8]
+
+
+def _native_936(lang):
+    report = _report("9.36MB", lang, "perwav", 10_000_000)
+    profile = json.loads((ROOT / "9.36MB/size.json").read_text())
+    package, cache = profile["distribution"], profile["cache"]
+    assert report["features"] == "per-wav"
+    assert package["speech_tools"] == "bundled"
+    assert (
+        report["package_sha256"]
+        == package["sha256"]
+        == "7ef249f9485a0b16b91b63bf5ff2740ec14f85dcab776d504cf39b95c7cbab50"
+    )
+    assert (
+        report["cache_sha256"]
+        == cache["sha256"]
+        == "ea61c8e0826106f18e65029a2bcebcef382817cef609a2fc82b1d6c60ff608eb"
+    )
+    assert (
+        report["package_bytes"] == package["bytes"] == sum(package["by_kind"].values()) == 9_362_913
+    )
+    assert report["cache_bytes"] == cache["bytes"] == sum(cache["by_kind"].values()) == 888_501_223
+    assert package["bytes"] + cache["bytes"] == profile["package_plus_cache_bytes"]
+    return report
+
+
+def test_native_936_mandarin_per_wav():
+    report = _native_936("zh")
+    _check(report["all"], (7176, 104765, 13210, 12.6092, 12.7027, 2711))
+    _check(report["new"], (6786, 99050, 12494, 12.6138, 12.7137, 2555))
+    assert report["all"]["before"] == 11814
+    assert report["all"]["speakers_better_tied_worse"] == (0, 0, 20)
