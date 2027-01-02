@@ -4,7 +4,7 @@ One WAV in, one transcript out. This offline decoder uses GMM-HMMs, a finite-sta
 
 [**Play the 30-second demo**](https://raw.githubusercontent.com/Zhuohao-Li/hl-agi/main/demos/asr/mini/HL-ASR-570.mp4) · [Captions, clip IDs and audio credits](../../../demos/asr/mini/) · [Full evaluation](#full-evaluation-from-raw-wavs)
 
-[![The scorer reports 10.15% WER on LibriSpeech test-clean and 12.61% CER on AISHELL-1 test. The 570-line decoder uses a 9.36 MB setup package and an 888.5 MB cache. Below, the English decoder compares word candidates using context.](../../../demos/asr/mini/HL-ASR-570.png)](https://raw.githubusercontent.com/Zhuohao-Li/hl-agi/main/demos/asr/mini/HL-ASR-570.mp4)
+[![Offline speech recognition without neural networks. English scored 10.15% WER on LibriSpeech test-clean and Mandarin scored 12.61% CER on AISHELL-1 test. The 570-line Python decoder includes embedded Bash and runs on Kaldi and OpenFst. The 9.36 MB setup creates an 888.5 MB cache.](../../../demos/asr/mini/HL-ASR-570.png)](https://raw.githubusercontent.com/Zhuohao-Li/hl-agi/main/demos/asr/mini/HL-ASR-570.mp4)
 
 ## Full evaluation from raw WAVs
 
