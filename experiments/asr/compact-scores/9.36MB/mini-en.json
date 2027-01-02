@@ -1,0 +1,14 @@
+{
+  "lines": 570,
+  "source_bytes": 21956,
+  "zip_bytes": 8795,
+  "zip_sha256": "941cc1b41cbaf8c2bc6b63cae137adf8ce8fceda99a564918a20a4fa3ec9729e",
+  "lang": "en",
+  "package": "7ef249f9485a0b16b91b63bf5ff2740ec14f85dcab776d504cf39b95c7cbab50",
+  "cache": "ea61c8e0826106f18e65029a2bcebcef382817cef609a2fc82b1d6c60ff608eb",
+  "token_map_sha256": "bc23e65981d2ced89afe1657a9dfb6f351c9556d672b526b444916a76e984a88",
+  "matching_lattices": 2620,
+  "matching_wavs": 64,
+  "edits": 5333,
+  "units": 52576
+}
