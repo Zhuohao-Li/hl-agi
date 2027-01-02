@@ -6,6 +6,8 @@ Inspired by Jiayi Weng’s [Heuristic Learning experiments](https://trinkle23897
 
 ![English and Mandarin test results and package size breakdown](results.png)
 
+The [570-line inference program](../../mini/) runs on this build's prepared models and native tools. It matched the original transcripts on 128 fresh WAV decodes and on all 9,796 saved acoustic lattices. Model preparation is separate from the three inference files.
+
 ## Full test results
 
 Both runs used the same **9,362,913-byte** package. Speaker adaptation used the entire current recording, with no access to other recordings or reference transcripts. These are offline, utterance-level results. WER and CER divide total insertions, deletions and substitutions by the total reference length.
