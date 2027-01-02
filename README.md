@@ -6,7 +6,11 @@
 
 ## 普通话与英语 · 离线语音识别
 
+[**9.36 MB 双语包的完整测试结果**](experiments/asr/compact-scores/9.36MB/) · 逐条 WAV 独立识别，LibriSpeech test-clean 的 2,620 句英文 **WER 10.14%**，AISHELL-1 test 的 7,176 句普通话 **CER 12.61%**。文件包含模型、代码和 Kaldi/OpenFst 工具，初始化另生成 888.5 MB 双语磁盘缓存。早期实验用过每个测试集中的 390 句，结果页也列出了排除这些录音后的分数。
+
 [**听两段原声，试试英文重排规则**](demos/asr/) · 同一个人读同一章书，重排器把错听的 `option` 改成了 `auction`，却又把原本正确的 `left` 改成了 `laughed`。调高门槛能拦住哪一次修改？离线页面会重算 1,025 条开发录音的词错误率和整句全对数。
+
+### 99.91 MB 基线与早期实验
 
 [99.91 MB 中英文离线包及听写命令](experiments/asr/BILINGUAL.md)使用传统 Kaldi GMM-HMM、有限状态图和手写重排规则。训练集用于估计参数，开发集用于筛选规则，识别不使用神经网络。两份完整朗读测试集的错误率如下，越低越好。
 
@@ -15,7 +19,7 @@
 | [LibriSpeech test-clean · WER](experiments/asr/context-official-en.csv) | 2,620 | 12.56% | **9.14%** | 8.97% |
 | [AISHELL-1 test · CER](experiments/asr/mmi-official-zh.csv) | 7,176 | 16.32% | **11.28%** | 10.42% |
 
-默认逐句独立识别。普通话已低于 12%，英文距低于 8% 还需少错 598 词。同人离线批量允许利用后续录音估计说话人变换，不能当作实时转写成绩。
+上表逐句识别时批量提取特征，每句独立估计说话人变换。改用与 9.36 MB 包相同的[逐条 WAV 特征提取](experiments/asr/compact-scores/#逐-wav-基线)，99.91 MB 版的英文 WER 为 9.12%，普通话 CER 为 11.28%。同人离线批量允许利用后续录音估计说话人变换，不能当作实时转写成绩。
 
 上述基线包共 99,909,910 字节，包含代码、配置和全部双语参数。另需 Python、NumPy、Kaldi 和 OpenFst 等运行环境。展开后的本机缓存约 1.66 GB，首次构图另需临时空间。
 
