@@ -1,0 +1,53 @@
+1
+00:00:00,000 --> 00:00:01,980
+Offline ASR for English and Mandarin
+570 lines of decoder code, 9.36 MB setup
+
+2
+00:00:02,450 --> 00:00:04,150
+a sound of voices
+
+3
+00:00:04,150 --> 00:00:06,080
+a flash of light
+
+4
+00:00:06,720 --> 00:00:08,130
+如何在五天内
+
+5
+00:00:08,130 --> 00:00:09,910
+筹集到七万元
+
+6
+00:00:10,260 --> 00:00:12,730
+[Replay] 如何在五天内
+The decoder fixes 舞厅 (dance hall) to 五天 (five days).
+
+7
+00:00:13,120 --> 00:00:14,830
+oh won't she be savage
+
+8
+00:00:14,900 --> 00:00:16,730
+if I've kept her waiting
+
+9
+00:00:16,900 --> 00:00:19,200
+[Replay] kept her waiting
+The decoder changes waiting to wedding by mistake.
+
+10
+00:00:19,400 --> 00:00:21,800
+570 lines of Python and Bash on Kaldi/OpenFst.
+No neural inference.
+
+11
+00:00:22,100 --> 00:00:26,180
+LibriSpeech test-clean 10.15% WER
+AISHELL-1 test 12.61% CER
+
+12
+00:00:26,350 --> 00:00:29,650
+Inspired by Jiayi Weng's Heuristic Learning.
+Audio from LibriSpeech and AISHELL-1.
