@@ -113,9 +113,10 @@ def report(folder, out):
     if out.exists():
         raise FileExistsError(out)
     hist = Counter((r["lang"], r["sample"], r["reference"], r["final"]) for r in all_rows)
+    data = dict(meta, results=results)
     with TemporaryDirectory(dir=out.parent) as tmp:
         root = Path(tmp)
-        (root / "results.json").write_text(json.dumps(dict(meta, results=results), indent=2) + "\n")
+        (root / "results.json").write_text(json.dumps(data, indent=2) + "\n")
         speakers = list(kaldi_breakdown.summarize(all_rows))
         with (root / "speakers.csv").open("w", newline="") as f:
             table = csv.DictWriter(f, fieldnames=list(speakers[0]), lineterminator="\n")
@@ -126,10 +127,28 @@ def report(folder, out):
             writer.writerow(["lang", "sample", "reference", "edits", "recordings"])
             writer.writerows((*key, count) for key, count in sorted(hist.items()))
         root.rename(out)
+    return data
+
+
+def summary(data):
+    """Show full-split corpus rates and the measured setup and cache sizes."""
+    rows = []
+    for lang, split in (("en", "LibriSpeech test-clean"), ("zh", "AISHELL-1 test")):
+        result = data["results"][lang]
+        counts = result["all"]
+        rate = f"{counts['error_rate']:.2%} {result['metric']}"
+        n = counts["recordings"]
+        rows.append(f"{rate:<13}{split:<25}{n:,} {'WAV' if n == 1 else 'WAVs'}")
+    lines = f"{data['lines']:,} lines"
+    setup = f"{data['package_bytes'] / 1e6:.2f} MB"
+    rows.append("")
+    rows.append(f"{lines:<13}ASR decoder on Kaldi + OpenFst")
+    rows.append(f"{setup:<13}setup package → {data['cache_bytes'] / 1e6:.1f} MB cache")
+    return "\n".join(rows)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("out", type=Path)
-    report(**vars(parser.parse_args()))
+    print(summary(report(**vars(parser.parse_args()))))

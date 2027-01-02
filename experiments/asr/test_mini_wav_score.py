@@ -50,8 +50,9 @@ def predicted(tmp_path, monkeypatch):
 def test_original_wav_report_handles_unordered_outputs_and_empty_text(predicted, tmp_path):
     seal(tmp_path, reversed(predicted))
     out = tmp_path / "out"
-    score.report(tmp_path, out)
-    report = json.loads((out / "results.json").read_text())["results"]
+    data = score.report(tmp_path, out)
+    assert data == json.loads((out / "results.json").read_text())
+    report = data["results"]
     assert report["en"]["all"]["error_rate"] == 0.25
     assert report["en"]["all"]["mean_per_clip"] == 0.5
     assert report["en"]["new"]["exact"] == 1
@@ -59,6 +60,14 @@ def test_original_wav_report_handles_unordered_outputs_and_empty_text(predicted,
     with (out / "speakers.csv").open() as f:
         assert sum(int(row["final"]) for row in csv.DictReader(f)) == 2
     assert "It is fine" not in "".join(p.read_text() for p in out.iterdir())
+    terminal = score.summary(dict(data, lines=42, package_bytes=1_234_567, cache_bytes=9_750_000))
+    assert [" ".join(row.split()) for row in terminal.splitlines()] == [
+        "25.00% WER LibriSpeech test-clean 2 WAVs",
+        "50.00% CER AISHELL-1 test 1 WAV",
+        "",
+        "42 lines ASR decoder on Kaldi + OpenFst",
+        "1.23 MB setup package → 9.8 MB cache",
+    ]
 
 
 def test_unsealed_modified_or_repeated_predictions_never_scored(predicted, tmp_path):
