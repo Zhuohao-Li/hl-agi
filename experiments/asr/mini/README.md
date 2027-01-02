@@ -2,7 +2,29 @@
 
 One WAV in, one transcript out. This offline decoder uses GMM-HMMs, a finite-state search graph and rules for choosing between competing transcripts. It runs directly on the prepared models and native Kaldi/OpenFst tools from the [9.36 MB bilingual package](../compact-scores/9.36MB/). Inference needs no neural network or network connection.
 
-![Line counts and checks against the original bilingual decoder](../compact-scores/9.36MB/mini.png)
+[**Play the 30-second demo**](https://raw.githubusercontent.com/Zhuohao-Li/hl-agi/main/demos/asr/mini/HL-ASR-570.mp4) · [Captions, clip IDs and audio credits](../../../demos/asr/mini/) · [Full evaluation](#full-evaluation-from-raw-wavs)
+
+[![570 lines of decoder code and a 9.36 MB setup package. English 10.15% WER and Mandarin 12.61% CER.](../../../demos/asr/mini/HL-ASR-570.png)](https://raw.githubusercontent.com/Zhuohao-Li/hl-agi/main/demos/asr/mini/HL-ASR-570.mp4)
+
+## Full evaluation from raw WAVs
+
+The 570-line decoder processed **9,796 WAVs (15.43 hours)**. Each file ran in a separate Python process with a new temporary directory. Only the prepared models and native tools persisted. Every file went through feature extraction, acoustic search, speaker adaptation and final decoding again. The run reused zero precomputed acoustic features, speaker transforms, lattices or transcripts.
+
+| Full split | WAVs | Edits / reference units | Corpus error | Exact transcripts |
+| --- | ---: | ---: | ---: | ---: |
+| LibriSpeech test-clean | 2,620 | 5,335 / 52,576 words | **10.15% WER** | 815 |
+| AISHELL-1 test | 7,176 | 13,211 / 104,765 characters | **12.61% CER** | 2,713 |
+
+The [runner](../mini_wav.py) sealed both prediction sets before the [scorer](../mini_wav_score.py) read the references. The scorer verified the audio hashes and corpus manifests. The error rate is the total number of substitutions, insertions and deletions divided by the number of reference words or characters. The decoder sees the whole current utterance, so the timed captions in the demo illustrate offline results.
+
+[Machine-readable results](../compact-scores/9.36MB/fresh-wav/results.json) · [Speaker counts](../compact-scores/9.36MB/fresh-wav/speakers.csv) · [Error histograms](../compact-scores/9.36MB/fresh-wav/histogram.csv)
+
+Earlier experiments used 390 recordings per test split. Excluding these IDs gives the following sensitivity check. Speakers can still overlap with the earlier recordings.
+
+| Remaining subset | WAVs | Edits / reference units | Corpus error | Exact transcripts |
+| --- | ---: | ---: | ---: | ---: |
+| LibriSpeech test-clean | 2,230 | 4,480 / 44,501 words | **10.07% WER** | 690 |
+| AISHELL-1 test | 6,786 | 12,495 / 99,050 characters | **12.61% CER** | 2,557 |
 
 ## What the 570 lines cover
 
@@ -21,17 +43,6 @@ Model training, model preparation, native engines, NumPy and evaluation are sepa
 * If a short clip leaves the speaker transform unchanged, use the first search pass. Otherwise use the speaker-adapted candidates. Mandarin gets an extra adaptation step.
 * When English word history is sparse, lean more on word classes. A four-gram already covers three previous words, so the later topic rule considers context 4 to 12 words away and counts repeated evidence only once.
 * Both languages replace the search grammar with a more precise language model. The final pass uses word posteriors to minimize expected edits. Mandarin outputs characters and English separates words with spaces.
-
-## Comparison with the original decoder
-
-| Test set | Matching transcripts from saved lattices | Matching fresh WAV decodes | Errors on the full lattice replay |
-| --- | ---: | ---: | ---: |
-| [LibriSpeech test-clean](../compact-scores/9.36MB/mini-en.json) | 2,620 / 2,620 | 64 / 64 | 5,333 / 52,576 words · **10.14% WER** |
-| [AISHELL-1 test](../compact-scores/9.36MB/mini-zh.json) | 7,176 / 7,176 | 64 / 64 | 13,210 / 104,765 characters · **12.61% CER** |
-
-The full comparison reruns the mini language scoring and decoding on the original acoustic candidates. We compared every output token with the frozen decoder before scoring. Separately, the mini zipapp processed 64 WAVs per language from scratch, evenly spaced by recording ID including both endpoints. This checks the new acoustic search on a sample. The full error rates come from the lattice replay.
-
-Earlier experiments used 390 clips from each test set. See the [original results and exclusions](../compact-scores/9.36MB/#full-test-results) for the evaluation history. No test audio, reference text or transcripts are included here.
 
 ## Run it
 
@@ -53,16 +64,24 @@ print(package(Path("asr-mini.pyz")))'
 .venv/bin/python -I asr-mini.pyz "$CACHE" en english.wav
 ```
 
-### Verify the comparison
+### Repeat the raw-WAV test
 
-The [audit program](../mini_verify.py) uses the original [per-WAV evaluation work directories](../compact-scores/9.36MB/#verify-the-numbers), prepared test exports and local WAVs. It verifies model and lattice provenance and checks the full token map against a digest computed from the original decoder. Archive the JSON reports outside the source directory.
+Prepare both pinned test sets as described in [the official export guide](../OFFICIAL.md). The WAVs belong in `.cache/asr/kaldi_official/en` and `.cache/asr/kaldi_official/zh`. Use the compressed mini archive created above and a new directory for each run. The runner verifies the release, model cache and source bytes before launching any workers.
 
 ```sh
-for lang in en zh
-do
-  .venv/bin/python -m experiments.asr.mini_verify "$lang" "$CACHE" "$OUT/search-$lang" \
-    --jobs 3 --clips 64 > "$OUT/mini-$lang.json"
-done
+set -eu
+mkdir -p runs
+OUT=runs/mini-raw
+.venv/bin/python -m experiments.asr.mini_wav asr-mini.pyz "$PACKAGE" "$CACHE" \
+  .cache/asr/kaldi_official "$OUT" --jobs 11
+.venv/bin/python -m experiments.asr.mini_wav_score "$OUT" "$OUT/report"
 ```
 
-The default comparison uses 64 fresh WAVs per split. Set `--clips` to 2620 for English or 7176 for Mandarin for an exhaustive second check from audio.
+The order of completion and per-clip timings vary across runs. Compare the per-language token map digests and aggregate counts in `report/results.json`. Keep the per-clip JSONL private.
+
+<details>
+<summary>Earlier candidate replay and spot checks</summary>
+
+An earlier [comparison](../mini_verify.py) reused saved candidates for 9,796 recordings and started from audio for just 64 WAVs per language. Those [English](../compact-scores/9.36MB/mini-en.json) and [Mandarin](../compact-scores/9.36MB/mini-zh.json) checks remain available separately. The full raw-WAV results above have two additional English edits (5,335 vs. 5,333) and one additional Mandarin edit (13,211 vs. 13,210). The two runs did not produce identical transcripts.
+
+</details>

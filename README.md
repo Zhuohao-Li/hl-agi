@@ -6,9 +6,9 @@
 
 ## 普通话与英语 · 离线语音识别
 
-[**570 行双语解码器**](experiments/asr/mini/) · 三个文件直接从 WAV 输出文字，行数包括 Python、Bash、注释和空行。使用下方双语包准备的模型和 Kaldi/OpenFst 原生工具。抽取中英文各 64 条 WAV 从头听写，128 条与原版一致。另用两份完整测试集的声学候选重新解码，9,796 条转写全部一致。
+[**570 行双语解码器**](experiments/asr/mini/) · [观看 30 秒演示](https://raw.githubusercontent.com/Zhuohao-Li/hl-agi/main/demos/asr/mini/HL-ASR-570.mp4)。这次从 9,796 条原始 WAV（15.43 小时）逐条重新提取特征、搜索和解码。英文 WER **10.15%**，普通话 CER **12.61%**。570 行包括 Python、Bash、注释和空行。9.36 MB 安装包单独准备模型和 Kaldi/OpenFst 工具，生成 888.5 MB 本机缓存。
 
-[**9.36 MB 双语包的完整测试结果**](experiments/asr/compact-scores/9.36MB/) · 逐条 WAV 独立识别，LibriSpeech test-clean 的 2,620 句英文 **WER 10.14%**，AISHELL-1 test 的 7,176 句普通话 **CER 12.61%**。文件包含模型、代码和 Kaldi/OpenFst 工具，初始化另生成 888.5 MB 双语磁盘缓存。早期实验用过每个测试集中的 390 句，结果页也列出了排除这些录音后的分数。
+[**原版 9.36 MB 双语包的早期测试**](experiments/asr/compact-scores/9.36MB/) · 逐条 WAV 独立识别，LibriSpeech test-clean 的 2,620 句英文 **WER 10.14%**，AISHELL-1 test 的 7,176 句普通话 **CER 12.61%**。文件包含模型、代码和 Kaldi/OpenFst 工具，初始化另生成 888.5 MB 双语磁盘缓存。早期实验用过每个测试集中的 390 句，结果页也列出了排除这些录音后的分数。
 
 [**听两段原声，试试英文重排规则**](demos/asr/) · 同一个人读同一章书，重排器把错听的 `option` 改成了 `auction`，却又把原本正确的 `left` 改成了 `laughed`。调高门槛能拦住哪一次修改？离线页面会重算 1,025 条开发录音的词错误率和整句全对数。
 

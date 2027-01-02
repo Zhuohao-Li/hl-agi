@@ -6,7 +6,7 @@ Inspired by Jiayi Weng’s [Heuristic Learning experiments](https://trinkle23897
 
 ![English and Mandarin test results and package size breakdown](results.png)
 
-The [570-line inference program](../../mini/) runs on this build's prepared models and native tools. It matched the original transcripts on 128 fresh WAV decodes and on all 9,796 saved acoustic lattices. Model preparation is separate from the three inference files.
+The separate [570-line decoder](../../mini/) now has its own [full raw-WAV test](fresh-wav/results.json). It started from all 9,796 WAVs, with 10.15% English WER and 12.61% Mandarin CER. The original release evaluation below describes a different run.
 
 ## Full test results
 
