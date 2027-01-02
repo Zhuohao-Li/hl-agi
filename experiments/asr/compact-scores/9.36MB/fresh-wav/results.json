@@ -1,0 +1,61 @@
+{
+  "runner_sha256": "941cc1b41cbaf8c2bc6b63cae137adf8ce8fceda99a564918a20a4fa3ec9729e",
+  "runner_bytes": 8795,
+  "lines": 570,
+  "package_sha256": "7ef249f9485a0b16b91b63bf5ff2740ec14f85dcab776d504cf39b95c7cbab50",
+  "package_bytes": 9362913,
+  "cache_sha256": "ea61c8e0826106f18e65029a2bcebcef382817cef609a2fc82b1d6c60ff608eb",
+  "cache_bytes": 888501223,
+  "counts": {
+    "en": 2620,
+    "zh": 7176
+  },
+  "predictions_sha256": "bc10bd152a4bf3a0c11191d3991b1589c6c3a209156943bf42c039082a887b53",
+  "jobs": 11,
+  "results": {
+    "en": {
+      "manifest_sha256": "7bb59c7313fbe3d840078fc42f61806b2868eb0d79ba0fbb063c3f3bdeef226c",
+      "token_map_sha256": "fd9233581113ed785f9d3be9feeff16298e994f1f27d192ae996ca8e7609b294",
+      "samples_16khz": 311239690,
+      "metric": "WER",
+      "all": {
+        "recordings": 2620,
+        "reference": 52576,
+        "edits": 5335,
+        "error_rate": 0.10147215459525259,
+        "exact": 815,
+        "mean_per_clip": 0.11315296426180002
+      },
+      "new": {
+        "recordings": 2230,
+        "reference": 44501,
+        "edits": 4480,
+        "error_rate": 0.1006718950135952,
+        "exact": 690,
+        "mean_per_clip": 0.11218239727472422
+      }
+    },
+    "zh": {
+      "manifest_sha256": "1052aeb977fca8861763ff63566eabd5dd381299b224a066adc1e898bd1be9a9",
+      "token_map_sha256": "a677621eac8234920c1565220f5d929dcf1ea1dc3d8ac146f9ba8dc516a3fe05",
+      "samples_16khz": 577742703,
+      "metric": "CER",
+      "all": {
+        "recordings": 7176,
+        "reference": 104765,
+        "edits": 13211,
+        "error_rate": 0.1261012742805326,
+        "exact": 2713,
+        "mean_per_clip": 0.12703182370812055
+      },
+      "new": {
+        "recordings": 6786,
+        "reference": 99050,
+        "edits": 12495,
+        "error_rate": 0.12614840989399292,
+        "exact": 2557,
+        "mean_per_clip": 0.1271420038727278
+      }
+    }
+  }
+}

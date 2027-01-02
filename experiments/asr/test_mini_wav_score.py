@@ -79,3 +79,37 @@ def test_wav_replaced_after_decode(predicted, tmp_path):
     (tmp_path / "0.wav").write_bytes(b"wrong")
     with pytest.raises(ValueError, match="Wrong WAV"):
         score.report(tmp_path, tmp_path / "out")
+
+
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_published_raw_wav_counts(lang):
+    from pathlib import Path
+
+    root = Path(__file__).parent / "compact-scores/9.36MB/fresh-wav"
+    data = json.loads((root / "results.json").read_text())
+    assert data["runner_sha256"] == run.RUNNER and data["package_sha256"] == run.RELEASE
+    assert data["counts"] == run.COUNTS
+    results = data["results"][lang]
+    assert results["manifest_sha256"] == score.kaldi_official.CORPUS_SHA256[lang]
+
+    def read(filename):
+        with (root / filename).open() as stream:
+            return [r for r in csv.DictReader(stream) if r["lang"] == lang]
+
+    for sample in ("all", "new"):
+        rows = [
+            {"final": int(r["edits"]), "reference": int(r["reference"])}
+            for r in read("histogram.csv")
+            if sample == "all" or r["sample"] == "new"
+            for _ in range(int(r["recordings"]))
+        ]
+        measured = score.measure(rows)
+        assert len(rows) == run.COUNTS[lang] - (390 if sample == "new" else 0)
+        assert measured == pytest.approx(results[sample])
+        speakers = [r for r in read("speakers.csv") if sample == "all" or r["sample"] == "new"]
+        for field, total in [
+            ("final", "edits"),
+            ("reference", "reference"),
+            ("clips", "recordings"),
+        ]:
+            assert sum(int(r[field]) for r in speakers) == measured[total]
